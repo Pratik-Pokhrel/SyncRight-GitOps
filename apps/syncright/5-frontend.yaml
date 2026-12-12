@@ -39,4 +39,5 @@ spec:
             httpGet:
               path: /
               port: 80
+            timeoutSeconds: 5
 

@@ -1,4 +1,4 @@
-#!usr/bin/env bash
+#!/usr/bin/env bash
 
 # Owner: Pratik Pokhrel
 # Date Created: 2026/10/06
@@ -13,10 +13,16 @@ HOST="${2:?Usage: ./smoke-test.sh [namespace] <ingress-host[:port]>}"
 FAIL=0
 
 echo "== Pods in $NS =="
-if ! kubectl get pods -n "$NS" --no-headers | awk '{print $3}' | grep -qv Running; then
-  echo " [OK] all pods Running"
+# A pod counts as healthy only when it is Running AND every container is Ready (1/1, 2/2).
+# Completed pods (finished Jobs) are ignored. Zero pods is a failure, not a pass.
+PODS="$(kubectl get pods -n "$NS" --no-headers 2>/dev/null | awk '$3 != "Completed"')" || PODS=""
+BAD="$(echo "$PODS" | awk 'NF { split($2, r, "/"); if ($3 != "Running" || r[1] != r[2]) print $1 }')"
+if [ -z "$PODS" ]; then
+  echo " [FAIL] no pods found in $NS"; FAIL=1
+elif [ -z "$BAD" ]; then
+  echo " [OK] all pods Running and Ready"
 else
-  echo " [FAIL] a pod is not Running"; kubectl get pods -n "$NS"; FAIL=1
+  echo " [FAIL] not Running or not Ready: $(echo "$BAD" | tr '\n' ' ')"; kubectl get pods -n "$NS"; FAIL=1
 fi
 
 echo "== Backend health via ingress =="
@@ -24,6 +30,15 @@ if curl -sk --max-time 5 "https://${HOST}/api/health" | grep -q '"success":true'
   echo " [OK] backend healthy"
 else
   echo " [FAIL] backend health check failed"; FAIL=1
+fi
+
+echo "== Socket.io via ingress =="
+# The Engine.IO handshake answers with a JSON body containing "sid". If the ingress has no
+# /socket.io rule, the frontend answers with index.html instead and this check fails.
+if curl -sk --max-time 5 "https://${HOST}/socket.io/?EIO=4&transport=polling" | grep -q '"sid"'; then
+  echo " [OK] socket.io handshake reaches the backend"
+else
+  echo " [FAIL] socket.io handshake failed (chat, calls and whiteboard will not work)"; FAIL=1
 fi
 
 tcp() {

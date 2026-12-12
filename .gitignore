@@ -147,3 +147,11 @@ vite.config.ts.timestamp-*
 
 # Turbo Repo
 .turbo
+
+*.key
+*backup*.yaml
+*-plain.yaml
+
+project-tree*
+
+.research/

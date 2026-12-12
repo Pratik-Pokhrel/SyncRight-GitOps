@@ -1,4 +1,4 @@
-#!usr/bin/env bash
+#!/usr/bin/env bash
 
 # Owner : Pratik Pokhrel
 # Description : This script confirms that this node is actually ready for kubeadm

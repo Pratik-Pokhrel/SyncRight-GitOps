@@ -22,6 +22,11 @@ spec:
             pathType: Prefix
             backend:
               service: { name: backend, port: { number: 8000 } }
+          # Socket.io connects at the origin root, not under /api, so it needs its own rule.
+          - path: /socket.io
+            pathType: Prefix
+            backend:
+              service: { name: backend, port: { number: 8000 } }
           - path: /
             pathType: Prefix
             backend:
