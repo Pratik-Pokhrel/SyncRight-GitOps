@@ -1,0 +1,8 @@
+---
+# Values taken from the Phase 2 build of the live cluster.
+k8s_minor: "1.36"
+pod_cidr: "10.244.0.0/16"
+apiserver_ip: "192.168.56.10"
+host_only_iface: "enp0s8"
+calico_version: "v3.28.0"
+kubeconfig: "/home/{{ ansible_user }}/.kube/config"
