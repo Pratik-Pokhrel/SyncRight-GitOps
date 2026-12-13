@@ -8,8 +8,13 @@
 
 set -euo pipefail
 
-NS="${1:-syncright}"
-HOST="${2:?Usage: ./smoke-test.sh [namespace] <ingress-host[:port]>}"
+if [ "$#" -eq 1 ]; then
+  NS="syncright"
+  HOST="$1"
+else
+  NS="${1:-syncright}"
+  HOST="${2:?Usage: ./smoke-test.sh [namespace] <ingress-host[:port]>}"
+fi
 FAIL=0
 
 echo "== Pods in $NS =="

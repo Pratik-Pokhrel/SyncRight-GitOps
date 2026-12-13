@@ -16,13 +16,13 @@ Kubernetes manifests and automation for deploying **Sync-Right**, a browser-base
 
 ```
 SyncRight-GitOps/
-├─ ansible/       Cluster bootstrap automation (planned)
+├─ ansible/       Node configuration with Ansible
 ├─ apps/
 │  └─ syncright/  App manifests and sealed secrets, watched by ArgoCD
 ├─ argocd/        ArgoCD Application definitions
-├─ platform/      Cluster-level resources (cert issuer)
+├─ platform/      Helm values and the cert issuer
 ├─ scripts/       preflight-check.sh, smoke-test.sh
-├─ terraform/     Platform layer as code (planned)
+├─ terraform/     Platform layer as code (Terraform, Helm releases)
 ├─ .gitignore
 ├─ LICENSE
 └─ README.md
@@ -37,7 +37,7 @@ SyncRight-GitOps/
 | 3 | GitOps with ArgoCD and Sealed Secrets |
 | 4 | Ansible and Terraform automation | 
 | 5 | NetworkPolicies, adversary testing, failure testing | 
-| 6 | Azure AKS and multi-cluster GitOps |
+| 6 | AWS EKS deployment |
 
 
 ## License

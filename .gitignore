@@ -155,3 +155,43 @@ vite.config.ts.timestamp-*
 project-tree*
 
 .research/
+
+# Terraform and Ansible local files (state can hold secrets)
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfplan
+tfplan
+crash.log
+*.retry
+
+
+# Credentials and key material that infra work can produce
+*.tfvars
+*.tfvars.json
+*.auto.tfvars
+*.pem
+*.crt
+id_rsa*
+id_ed25519*
+kubeconfig*
+*.kubeconfig
+admin.conf
+*vault*pass*
+plan.out
+*.csv
+*.bak
+*secret*.yaml
+*secret*.yml
+id_ecdsa*
+id_dsa*
+*.p12
+*.pfx
+*.ppk
+*.jks
+credentials.json
+!0-sealed-*.yaml
+0-sealed-*-plain.yaml
+0-sealed-*backup*.yaml
+!platform/sealed-secrets-values.yaml
+sealed-secrets-key*

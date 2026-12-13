@@ -1,0 +1,217 @@
+---
+# Layer 2 of the build: the cluster nodes.
+# Written to fit the cluster that already runs, so on healthy nodes every task
+# reports "ok" and nothing changes. The kubeadm init, join and Calico tasks run
+# only when their result file or object is missing (a wiped node).
+#
+#   ansible-playbook site.yml --check --diff     what would change
+#   ansible-playbook site.yml                    apply, then run again: changed=0
+
+- name: Prepare every node
+  hosts: k8s
+  become: true
+  handlers:
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+    - name: Restart kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: restarted
+  tasks:
+    - name: Read the default boot target
+      ansible.builtin.command: systemctl get-default
+      register: boot_target
+      changed_when: false
+      check_mode: false
+
+    - name: Boot to text mode (the nodes run headless, the desktop only costs memory)
+      ansible.builtin.command: systemctl set-default multi-user.target
+      when: boot_target.stdout != "multi-user.target"
+
+    - name: Check whether swap is active
+      ansible.builtin.command: swapon --show --noheadings
+      register: swap_active
+      changed_when: false
+      check_mode: false
+
+    - name: Turn swap off now
+      ansible.builtin.command: swapoff -a
+      when: swap_active.stdout | length > 0
+
+    - name: Comment out swap entries in fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([^#\n].*\sswap\s.*)$'
+        replace: '#\1'
+
+    - name: Load kernel modules at boot
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: "overlay\nbr_netfilter\n"
+        mode: "0644"
+
+    - name: Load kernel modules now
+      ansible.builtin.command: "modprobe {{ item }}"
+      loop: [overlay, br_netfilter]
+      changed_when: false
+
+    - name: Set sysctl values for pod networking
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/k8s.conf
+        content: |
+          net.bridge.bridge-nf-call-iptables=1
+          net.bridge.bridge-nf-call-ip6tables=1
+          net.ipv4.ip_forward=1
+        mode: "0644"
+      notify: Reload sysctl
+
+    - name: Install containerd and apt prerequisites
+      ansible.builtin.apt:
+        name: [containerd, apt-transport-https, ca-certificates, curl, gpg]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the default containerd config only if missing
+      ansible.builtin.shell: containerd config default > /etc/containerd/config.toml
+      args:
+        creates: /etc/containerd/config.toml
+
+    - name: Use the systemd cgroup driver in containerd
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup = false'
+        replace: 'SystemdCgroup = true'
+      notify: Restart containerd
+
+    - name: Enable and start containerd
+      ansible.builtin.systemd:
+        name: containerd
+        enabled: true
+        state: started
+
+    - name: Create the apt keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Fetch the Kubernetes apt key only if missing
+      ansible.builtin.shell: >
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor }}/deb/Release.key
+        | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+    - name: Add the Kubernetes apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/kubernetes.list
+        content: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor }}/deb/ /\n"
+        mode: "0644"
+      register: k8s_repo
+
+    - name: Refresh apt when the repository changed
+      ansible.builtin.apt:
+        update_cache: true
+      when: k8s_repo.changed
+
+    - name: Install kubelet, kubeadm and kubectl (no upgrade)
+      ansible.builtin.apt:
+        name: [kubelet, kubeadm, kubectl]
+        state: present
+
+    - name: Hold the Kubernetes packages
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop: [kubelet, kubeadm, kubectl]
+
+    - name: Pin the kubelet to the Host-Only address
+      ansible.builtin.copy:
+        dest: /etc/default/kubelet
+        content: "KUBELET_EXTRA_ARGS=--node-ip={{ node_ip }}\n"
+        mode: "0644"
+      notify: Restart kubelet
+
+- name: Control plane
+  hosts: control
+  become: true
+  tasks:
+    - name: kubeadm init (only when no admin.conf exists)
+      ansible.builtin.command: >
+        kubeadm init
+        --apiserver-advertise-address={{ apiserver_ip }}
+        --pod-network-cidr={{ pod_cidr }}
+      args:
+        creates: /etc/kubernetes/admin.conf
+
+    - name: Create the kubeconfig directory for the login user
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0755"
+
+    - name: Copy admin.conf to the login user only if missing
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: "{{ kubeconfig }}"
+        remote_src: true
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+        force: false
+
+    - name: Look for the Calico DaemonSet
+      become: false
+      ansible.builtin.command: kubectl get daemonset calico-node -n kube-system
+      environment:
+        KUBECONFIG: "{{ kubeconfig }}"
+      register: calico_ds
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Apply Calico (only when it is not installed)
+      become: false
+      ansible.builtin.command: >
+        kubectl apply -f
+        https://raw.githubusercontent.com/projectcalico/calico/{{ calico_version }}/manifests/calico.yaml
+      environment:
+        KUBECONFIG: "{{ kubeconfig }}"
+      when: calico_ds.rc != 0
+
+    - name: Point Calico at the Host-Only interface (only on a fresh install)
+      become: false
+      ansible.builtin.command: >
+        kubectl set env daemonset/calico-node -n kube-system
+        IP_AUTODETECTION_METHOD=interface={{ host_only_iface }}
+      environment:
+        KUBECONFIG: "{{ kubeconfig }}"
+      when: calico_ds.rc != 0
+
+- name: Worker nodes
+  hosts: workers
+  become: true
+  tasks:
+    - name: Is this node already joined?
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kubelet_conf
+
+    - name: Ask the control node for a fresh join command
+      ansible.builtin.command: kubeadm token create --ttl 15m --print-join-command
+      delegate_to: k8s-control
+      register: join_cmd
+      no_log: true
+      when: not kubelet_conf.stat.exists and not ansible_check_mode
+
+    - name: Join the cluster
+      ansible.builtin.command: "{{ join_cmd.stdout }}"
+      no_log: true
+      when: not kubelet_conf.stat.exists and not ansible_check_mode
