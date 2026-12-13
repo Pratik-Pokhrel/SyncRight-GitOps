@@ -1,0 +1,13 @@
+# Everything that is the same in every environment. Environment-specific values (the
+# ConfigMap with the public URL, later the ingress host and storage class) live in overlays/.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - 0-sealed-dockerhub.yaml
+  - 0-sealed-syncright-secrets.yaml
+  - 2-mongo.yaml
+  - 3-redis.yaml
+  - 4-backend.yaml
+  - 5-frontend.yaml
+  - 6-ingress.yaml
