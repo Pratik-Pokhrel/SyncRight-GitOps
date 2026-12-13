@@ -1,0 +1,15 @@
+# Gitleaks config. Keeps every default rule and adds one narrow exception.
+# SealedSecret files hold encrypted values under names like JWT_REFRESH_SECRET. Gitleaks sees
+# a secret-looking key name next to high-entropy text and flags it, but the value is
+# ciphertext, safe to publish. The exception matches only the ciphertext shape (a value that
+# starts with "Ag" and runs 200+ base64 characters), so a plaintext secret is still caught,
+# even when it sits in a sealed file.
+
+title = "SyncRight-GitOps gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SealedSecret ciphertext"
+regexes = ['''^Ag[A-Za-z0-9+/=]{200,}$''']

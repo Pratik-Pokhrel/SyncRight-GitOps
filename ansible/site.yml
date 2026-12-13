@@ -157,7 +157,7 @@
         group: "{{ ansible_user }}"
         mode: "0755"
 
-    - name: Copy admin.conf to the login user only if missing
+    - name: Keep the login user's kubeconfig equal to admin.conf (a rebuilt cluster has a new CA)
       ansible.builtin.copy:
         src: /etc/kubernetes/admin.conf
         dest: "{{ kubeconfig }}"
@@ -165,7 +165,8 @@
         owner: "{{ ansible_user }}"
         group: "{{ ansible_user }}"
         mode: "0600"
-        force: false
+        backup: true
+      diff: false   # admin.conf holds the cluster's client key, never print it
 
     - name: Look for the Calico DaemonSet
       become: false

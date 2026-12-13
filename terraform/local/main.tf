@@ -4,12 +4,13 @@
 # ArgoCD owns it.
 
 resource "helm_release" "ingress_nginx" {
-  name       = "ingress-nginx"
-  namespace  = "ingress-nginx"
-  repository = "https://kubernetes.github.io/ingress-nginx"
-  chart      = "ingress-nginx"
-  version    = "4.15.1"
-  timeout    = 600
+  name             = "ingress-nginx"
+  namespace        = "ingress-nginx"
+  create_namespace = true
+  repository       = "https://kubernetes.github.io/ingress-nginx"
+  chart            = "ingress-nginx"
+  version          = "4.15.1"
+  timeout          = 600
 
   set {
     name  = "controller.service.type"
@@ -26,12 +27,13 @@ resource "helm_release" "ingress_nginx" {
 }
 
 resource "helm_release" "cert_manager" {
-  name       = "cert-manager"
-  namespace  = "cert-manager"
-  repository = "https://charts.jetstack.io"
-  chart      = "cert-manager"
-  version    = "v1.21.2"
-  timeout    = 600
+  name             = "cert-manager"
+  namespace        = "cert-manager"
+  create_namespace = true
+  repository       = "https://charts.jetstack.io"
+  chart            = "cert-manager"
+  version          = "v1.21.2"
+  timeout          = 600
 
   set {
     name  = "crds.enabled"
@@ -51,12 +53,13 @@ resource "helm_release" "sealed_secrets" {
 }
 
 resource "helm_release" "argocd" {
-  name       = "argocd"
-  namespace  = "argocd"
-  repository = "https://argoproj.github.io/argo-helm"
-  chart      = "argo-cd"
-  version    = "10.9.6"
-  timeout    = 900 # the chart runs a pre-upgrade hook Job that is slow on a loaded worker
+  name             = "argocd"
+  namespace        = "argocd"
+  create_namespace = true
+  repository       = "https://argoproj.github.io/argo-helm"
+  chart            = "argo-cd"
+  version          = "10.9.6"
+  timeout          = 900 # the chart runs a pre-upgrade hook Job that is slow on a loaded worker
 
   values = [file("${path.module}/../../platform/argocd-values.yaml")]
 }

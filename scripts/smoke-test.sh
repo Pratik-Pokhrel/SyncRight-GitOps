@@ -31,7 +31,9 @@ else
 fi
 
 echo "== Backend health via ingress =="
-if curl -sk --max-time 5 "https://${HOST}/api/health" | grep -q '"success":true'; then
+# Capture the body first: "curl | grep -q" can report a false failure under pipefail.
+HEALTH="$(curl -sk --max-time 5 "https://${HOST}/api/health" || true)"
+if grep -q '"success":true' <<<"$HEALTH"; then
   echo " [OK] backend healthy"
 else
   echo " [FAIL] backend health check failed"; FAIL=1
@@ -40,7 +42,8 @@ fi
 echo "== Socket.io via ingress =="
 # The Engine.IO handshake answers with a JSON body containing "sid". If the ingress has no
 # /socket.io rule, the frontend answers with index.html instead and this check fails.
-if curl -sk --max-time 5 "https://${HOST}/socket.io/?EIO=4&transport=polling" | grep -q '"sid"'; then
+HANDSHAKE="$(curl -sk --max-time 5 "https://${HOST}/socket.io/?EIO=4&transport=polling" || true)"
+if grep -q '"sid"' <<<"$HANDSHAKE"; then
   echo " [OK] socket.io handshake reaches the backend"
 else
   echo " [FAIL] socket.io handshake failed (chat, calls and whiteboard will not work)"; FAIL=1

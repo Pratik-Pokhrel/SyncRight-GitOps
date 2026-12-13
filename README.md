@@ -21,7 +21,7 @@ SyncRight-GitOps/
 │  └─ syncright/  App manifests and sealed secrets, watched by ArgoCD
 ├─ argocd/        ArgoCD Application definitions
 ├─ platform/      Helm values and the cert issuer
-├─ scripts/       preflight-check.sh, smoke-test.sh
+├─ scripts/       preflight-check.sh, smoke-test.sh, bootstrap.sh
 ├─ terraform/     Platform layer as code (Terraform, Helm releases)
 ├─ .gitignore
 ├─ LICENSE
