@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: syncright
+  annotations:
+    # Deleting the namespace deletes the Mongo PVC and its data. Never let a git change do that.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false

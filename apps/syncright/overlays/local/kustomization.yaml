@@ -1,0 +1,15 @@
+# The local VirtualBox cluster. The ConfigMap is generated, so its name carries a content hash
+# and the backend restarts by itself whenever a value here changes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+configMapGenerator:
+  - name: syncright-config
+    namespace: syncright
+    literals:
+      - NODE_ENV=production
+      - PORT=8000
+      - CLIENT_URL=https://syncright.192.168.56.11.nip.io:30443
+      - JWT_ACCESS_EXPIRY=15m
+      - GOOGLE_REDIRECT_URI=https://syncright.192.168.56.11.nip.io:30443/api/auth/google/callback

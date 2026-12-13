@@ -8,7 +8,7 @@ spec:
   source:
     repoURL: https://github.com/Pratik-Pokhrel/SyncRight-GitOps
     targetRevision: main
-    path: apps/syncright
+    path: apps/syncright/overlays/local
   destination:
     server: https://kubernetes.default.svc
     namespace: syncright

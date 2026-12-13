@@ -18,7 +18,7 @@ Kubernetes manifests and automation for deploying **Sync-Right**, a browser-base
 SyncRight-GitOps/
 ├─ ansible/       Node configuration with Ansible
 ├─ apps/
-│  └─ syncright/  App manifests and sealed secrets, watched by ArgoCD
+│  └─ syncright/  Kustomize: base/ (shared manifests, sealed secrets) and overlays/local/ (watched by ArgoCD)
 ├─ argocd/        ArgoCD Application definitions
 ├─ platform/      Helm values and the cert issuer
 ├─ scripts/       preflight-check.sh, smoke-test.sh, bootstrap.sh
