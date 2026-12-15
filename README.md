@@ -22,11 +22,21 @@ SyncRight-GitOps/
 ├─ argocd/        ArgoCD Application definitions
 ├─ platform/      Helm values and the cert issuer
 ├─ scripts/       preflight-check.sh, smoke-test.sh, bootstrap.sh
-├─ terraform/     Platform layer as code (Terraform, Helm releases)
+├─ terraform/     local/ platform layer (Helm releases); aws-proof/ throwaway EKS proof run (apply, check, destroy)
 ├─ .gitignore
+├─ .gitleaks.toml secret-scan config (allows sealed-secret ciphertext only)
 ├─ LICENSE
 └─ README.md
 ```
+
+## AWS proof run (terraform/aws-proof)
+
+Throwaway EKS cluster to prove the account can run one. It bills while it exists, so destroy it as soon as the check is done.
+
+1. Copy `terraform.tfvars.example` to `terraform.tfvars` (gitignored) and set your own `/32` IP and the 12-digit `account_id`. Terraform refuses any other account.
+2. From `terraform/aws-proof`: `terraform init`, `terraform plan`, read it, then `terraform apply`. Login-based AWS credentials expire in minutes, so refresh them right before every apply and destroy.
+3. Delete any LoadBalancer Services first, then `terraform destroy`.
+4. Confirm nothing is left in ap-southeast-2: no EKS cluster, running EC2 instance, NAT gateway, load balancer, EBS volume or Elastic IP.
 
 ## Roadmap
 

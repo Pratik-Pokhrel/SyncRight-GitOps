@@ -2,14 +2,14 @@
 
 # Owner: Pratik Pokhrel
 # Date Created: 2026/12/13
-# Last Date Modified: 2026/12/13
+# Last Date Modified: 2026/12/14
 # Description: rebuilds the local cluster from wiped nodes: nodes (Ansible), storage,
 #              Sealed Secrets key, platform (Terraform), ArgoCD app, smoke test.
 #
 # Run on k8s-control as your normal user (not root), from the repo root:
 #   bash scripts/bootstrap.sh [worker-host-only-ip]
 # Needs: ansible, terraform, kubectl, curl, python3 with PyYAML on k8s-control, SSH key access
-#        to the worker, and the Sealed Secrets key backup copied to $SEALED_KEY_FILE
+#        to both nodes (Ansible connects to k8s-control over SSH too), and the Sealed Secrets key backup copied to $SEALED_KEY_FILE
 #        (never kept in the repo).
 # Safe to run again: every step converges. On a re-run the Sealed Secrets controller is
 # restarted, and the Terraform applies ask for confirmation.
