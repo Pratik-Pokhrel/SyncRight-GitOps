@@ -101,10 +101,13 @@
         mode: "0755"
 
     - name: Fetch the Kubernetes apt key only if missing
-      ansible.builtin.shell: >
-        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor }}/deb/Release.key
-        | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+      ansible.builtin.shell: |
+        set -eo pipefail
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor }}/deb/Release.key \
+          | gpg --dearmor --yes -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg.tmp
+        mv /etc/apt/keyrings/kubernetes-apt-keyring.gpg.tmp /etc/apt/keyrings/kubernetes-apt-keyring.gpg
       args:
+        executable: /bin/bash
         creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
 
     - name: Add the Kubernetes apt repository

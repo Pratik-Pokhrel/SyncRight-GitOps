@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
-# Owner : Pratik Pokhrel
-# Description : This script confirms that this node is actually ready for kubeadm
-# Date Created : 2026/09/29
-# Last Date Modified : 2026/09/29
+# Owner: Pratik Pokhrel
+# Description: This script confirms that this node is actually ready for kubeadm
+# Date Created: 2026/09/29
+# Last Date Modified: 2026/12/12
 
 set -euo pipefail
 PEER_IP="${1:?Usage: ./preflight-check.sh <peer-host-only-ip>}"
