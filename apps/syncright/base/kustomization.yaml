@@ -12,3 +12,4 @@ resources:
   - 5-frontend.yaml
   - 6-ingress.yaml
   - 7-networkpolicy.yaml
+  - 8-mongo-dump.yaml

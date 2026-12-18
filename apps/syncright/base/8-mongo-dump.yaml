@@ -1,0 +1,84 @@
+# Owner: Pratik Pokhrel
+# Nightly MongoDB dump onto its own volume. This is a second volume, not a second node: on the
+# local cluster both volumes live on the same worker disk, so this protects against a bad
+# change or a dropped collection, not against losing the worker. Copy dumps off the node
+# (and use a real backup target on AWS) before relying on it for disaster recovery.
+# Note: local-path binds a volume only when a pod first uses it, so this claim stays Pending
+# (and ArgoCD shows the app as Progressing) until the first dump runs. After the first sync run
+# one by hand: kubectl create job --from=cronjob/mongo-dump mongo-dump-init -n syncright
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongo-backup
+  namespace: syncright
+  annotations:
+    # Backups must outlive a prune or an accidental removal from Git.
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mongo-dump
+  namespace: syncright
+spec:
+  schedule: "30 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app: mongo-dump
+        spec:
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: dockerhub
+          containers:
+            - name: dump
+              image: mongo:7.0
+              env:
+                - name: MONGO_ROOT_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: syncright-secrets
+                      key: MONGO_ROOT_PASSWORD
+              command: ["/bin/bash", "-c"]
+              args:
+                - |
+                  set -euo pipefail
+                  umask 077
+                  OUT="/backup/mongo-$(date +%Y%m%d-%H%M%S).archive.gz"
+                  # A failed run must not leave a half-written dump or the password file behind.
+                  trap 'rm -f "$OUT.partial" /tmp/mongo.yaml' EXIT
+                  # The password goes into a private config file, not onto the command line.
+                  # A single-quoted YAML scalar has no escapes, so only ' needs doubling.
+                  PW=${MONGO_ROOT_PASSWORD//\'/\'\'}
+                  printf "password: '%s'\n" "$PW" > /tmp/mongo.yaml
+                  mongodump --host mongo --username root --authenticationDatabase admin \
+                    --config /tmp/mongo.yaml --gzip --archive="$OUT.partial"
+                  # An empty file is not a backup.
+                  test -s "$OUT.partial"
+                  mv "$OUT.partial" "$OUT"
+                  echo "saved $OUT ($(du -h "$OUT" | cut -f1))"
+                  # Keep the newest 7 dumps.
+                  ls -1t /backup/mongo-*.archive.gz | tail -n +8 | xargs -r rm -f --
+              resources:
+                requests: { cpu: 50m, memory: 64Mi }
+                limits: { cpu: 500m, memory: 256Mi }
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+          volumes:
+            - name: backup
+              persistentVolumeClaim:
+                claimName: mongo-backup
