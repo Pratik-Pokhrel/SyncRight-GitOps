@@ -11,3 +11,4 @@ resources:
   - 4-backend.yaml
   - 5-frontend.yaml
   - 6-ingress.yaml
+  - 7-networkpolicy.yaml
