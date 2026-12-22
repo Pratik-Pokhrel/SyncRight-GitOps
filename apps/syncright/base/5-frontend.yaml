@@ -29,7 +29,7 @@ spec:
         - name: dockerhub
       containers:
         - name: frontend
-          image: pratikpokhrel2/syncright-k8s-client:1.0.1
+          image: pratikpokhrel2/syncright-k8s-client:8c61ce4
           ports:
             - containerPort: 80
           resources:
