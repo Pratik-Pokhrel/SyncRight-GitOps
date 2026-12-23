@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (gitignored) and fill in your own account ID.
+account_id  = "123456789012"
+aws_profile = "syncright" # the named profile you checked with aws sts get-caller-identity --profile syncright --region ap-southeast-2
+
+# Defaults are already right for this project:
+# zone_name    = "syncright.pokhrel.me"
+# app_hostname = "syncright.pokhrel.me"

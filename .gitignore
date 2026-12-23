@@ -183,6 +183,65 @@ plan.out
 *.bak
 *secret*.yaml
 *secret*.yml
+# Manifests that only reference a secret store hold no values, so they stay trackable. The file name
+# must START with external-secret, secretstore or clustersecretstore, optionally after a one- or
+# two-digit prefix such as 9- or 12- (9-external-secret.yaml). Other spellings stay ignored on purpose.
+!external-secret*.yaml
+!external-secret*.yml
+!secretstore*.yaml
+!secretstore*.yml
+!clustersecretstore*.yaml
+!clustersecretstore*.yml
+![0-9]-external-secret*.yaml
+![0-9]-external-secret*.yml
+![0-9]-secretstore*.yaml
+![0-9]-secretstore*.yml
+![0-9]-clustersecretstore*.yaml
+![0-9]-clustersecretstore*.yml
+![0-9][0-9]-external-secret*.yaml
+![0-9][0-9]-external-secret*.yml
+![0-9][0-9]-secretstore*.yaml
+![0-9][0-9]-secretstore*.yml
+![0-9][0-9]-clustersecretstore*.yaml
+![0-9][0-9]-clustersecretstore*.yml
+# Plain copies, backups and anything that holds credentials stay ignored, even with those names.
+# This list is best effort. The real control is the gitleaks scan before every commit.
+*secret*-plain.yaml
+*secret*-plain.yml
+*secret*backup*.yaml
+*secret*backup*.yml
+*credential*.yaml
+*credential*.yml
+*secret*plain*.yaml
+*secret*plain*.yml
+*secret*values*.yaml
+*secret*values*.yml
+*secret*decrypted*.yaml
+*secret*decrypted*.yml
+*secret*key*.yaml
+*secret*key*.yml
+*secret*auth*.yaml
+*secret*auth*.yml
+*secret*token*.yaml
+*secret*token*.yml
+*secret*cred*.yaml
+*secret*cred*.yml
+*secret*pass*.yaml
+*secret*pass*.yml
+*secret*dump*.yaml
+*secret*dump*.yml
+*secret*raw*.yaml
+*secret*raw*.yml
+*secret*data*.yaml
+*secret*data*.yml
+*secret*export*.yaml
+*secret*export*.yml
+*secret*.json
+*backup*.yml
+*-plain.yml
+*plan*.json
+*.env
+terraform/**/imports.tf
 id_ecdsa*
 id_dsa*
 *.p12
