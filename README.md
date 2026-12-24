@@ -11,6 +11,8 @@ Kubernetes manifests and automation for deploying **Sync-Right**, a browser-base
 - **Ingress and TLS:** ingress-nginx (NodePort 30080/30443) and cert-manager with a self-signed issuer.
 - **GitOps:** ArgoCD pulls from this repo and reconciles the cluster to match it, including drift correction.
 - **Secrets:** Sealed Secrets. Only encrypted `SealedSecret` files are committed here, so the repo can stay public.
+- **Images:** built by the app repo's CI and tagged with the short merge-commit SHA (`pratikpokhrel2/syncright-k8s-server`, `syncright-k8s-client`). Bump the tag in `apps/syncright/base/` to roll out.
+- **AWS (in progress):** the app will run on EKS at `syncright.pokhrel.me` (sub-domain delegated to Route 53, certificate from ACM). The long-lived pieces from `terraform/aws/persistent` are live: the zone is delegated and the certificate is issued. The EKS session stack is not written yet.
 
 ## Repo structure
 
@@ -21,8 +23,9 @@ SyncRight-GitOps/
 │  └─ syncright/  Kustomize: base/ (shared manifests, sealed secrets) and overlays/local/ (watched by ArgoCD)
 ├─ argocd/        ArgoCD Application definitions
 ├─ platform/      Helm values and the cert issuer
-├─ scripts/       preflight-check.sh, smoke-test.sh, bootstrap.sh
-├─ terraform/     local/ platform layer (Helm releases); aws-proof/ throwaway EKS proof run (apply, check, destroy)
+├─ scripts/       bootstrap.sh, preflight-check.sh, smoke-test.sh, etcd-backup.sh, mongo-restore-test.sh, incident-logger.sh
+├─ terraform/     local/ platform layer (Helm releases); aws-proof/ throwaway EKS proof run (already destroyed);
+│                 aws/persistent/ Route 53 zone, ACM certificate and empty secret (cheap, long-lived)
 ├─ .gitignore
 ├─ .gitleaks.toml secret-scan config (allows sealed-secret ciphertext only)
 ├─ LICENSE
@@ -37,6 +40,21 @@ Throwaway EKS cluster to prove the account can run one. It bills while it exists
 2. From `terraform/aws-proof`: `terraform init`, `terraform plan`, read it, then `terraform apply`. Login-based AWS credentials expire in minutes, so refresh them right before every apply and destroy.
 3. Delete any LoadBalancer Services first, then `terraform destroy`.
 4. Confirm nothing is left in ap-southeast-2: no EKS cluster, running EC2 instance, NAT gateway, load balancer, EBS volume or Elastic IP.
+
+## AWS persistent stack (terraform/aws/persistent)
+
+Creates the sub-domain zone `syncright.pokhrel.me`, its ACM certificate (DNS validated), a CAA record and an empty Secrets Manager secret. Cost is well under $1 a month. Applied on 2026-12-24: the four `syncright` NS records are live at Namecheap and the certificate is `ISSUED`. The secret is still empty on purpose (its keys are decided with the `aws` overlay).
+
+1. Sign in with a named profile (`aws login --profile syncright`) and check it with `aws sts get-caller-identity --profile syncright --region ap-southeast-2`. Never use the default profile. Terraform cannot read that sign-in directly, so it uses a bridge profile, `syncright-tf`, set up once (step 2 of the stack README).
+2. Copy `terraform.tfvars.example` to `terraform.tfvars` (gitignored) and set `account_id` and `aws_profile = "syncright-tf"`.
+3. `terraform init`, `terraform plan` (expect 5 to add), then `terraform apply`.
+4. Add the four `syncright` NS records at the registrar, wait for the certificate to become `ISSUED`, and set the secret values by hand in the console.
+
+Full steps, teardown order and state recovery are in [terraform/aws/persistent/README.md](terraform/aws/persistent/README.md).
+
+## Status
+
+Done: phases 1-5 on the local cluster, the same-origin app images and the CI pipeline, a passing smoke test, the AWS persistent stack (delegated zone, issued certificate). Next: the AWS session stack (VPC, EKS, load balancer controller, External Secrets), an `aws` overlay and a second ArgoCD Application. Known hardening still to do before the AWS overlay goes live: split the Mongo root password from the app, add pod `securityContext`, restrict who can reach the load balancer.
 
 ## Roadmap
 
