@@ -25,18 +25,93 @@ spec:
       labels:
         app: backend
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false # otherwise Kubernetes injects REDIS_PORT=tcp://... and similar
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # the image's USER node, given as a number so the kubelet can check it
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       imagePullSecrets:
         - name: dockerhub
       containers:
         - name: backend
           image: pratikpokhrel2/syncright-k8s-server:8c61ce4
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true # uploads are kept in memory and sent to Cloudinary
+            capabilities: { drop: ["ALL"] }
           ports:
             - containerPort: 8000
           envFrom:
             - configMapRef:
                 name: syncright-config
-            - secretRef:
-                name: syncright-secrets
+          # Only the secret keys the server reads (server/config/env.js), not the whole secret, so
+          # MONGO_ROOT_PASSWORD and REDIS_PASSWORD are not passed in as separate values. Both still
+          # reach the pod inside the URIs: MONGO_URI logs in as root until the app gets its own
+          # Mongo user, and REDIS_URL carries the Redis password, which the server needs. Every key
+          # listed must exist in the secret, or the pod will not start.
+          env:
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: MONGO_URI
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: REDIS_URL
+            - name: JWT_ACCESS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: JWT_ACCESS_SECRET
+            - name: JWT_REFRESH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: JWT_REFRESH_SECRET
+            - name: GOOGLE_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: GOOGLE_CLIENT_ID
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: GOOGLE_CLIENT_SECRET
+            - name: CLOUDINARY_CLOUD_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: CLOUDINARY_CLOUD_NAME
+            - name: CLOUDINARY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: CLOUDINARY_API_KEY
+            - name: CLOUDINARY_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: CLOUDINARY_API_SECRET
+            - name: GROQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: GROQ_API_KEY
+            - name: TURN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: TURN_USERNAME
+            - name: TURN_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: TURN_CREDENTIAL
           resources:
             requests: { cpu: 100m, memory: 192Mi }
             limits: { cpu: 500m, memory: 384Mi }
@@ -55,3 +130,9 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }

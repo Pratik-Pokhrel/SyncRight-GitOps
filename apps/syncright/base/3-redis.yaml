@@ -25,12 +25,35 @@ spec:
       labels:
         app: redis
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999 # the redis user in the official alpine image (its group is 1000)
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       imagePullSecrets:
         - name: dockerhub
       containers:
         - name: redis
           image: redis:7-alpine
-          args: ["--requirepass", "$(REDIS_PASSWORD)", "--save", "", "--appendonly", "no"]
+          # The password goes into a private config file instead of onto the command line, so it
+          # does not show up in ps or /proc/<pid>/cmdline. Inside double quotes Redis treats \ and "
+          # as escapes, so those two are escaped first.
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              umask 077
+              PW=$(printf '%s' "$REDIS_PASSWORD" | sed 's/[\\"]/\\&/g')
+              # An empty requirepass turns auth off, so refuse to start without a password.
+              [ -n "$PW" ] || { echo "REDIS_PASSWORD is empty, refusing to start" >&2; exit 1; }
+              printf 'requirepass "%s"\n' "$PW" > /tmp/redis.conf
+              exec redis-server /tmp/redis.conf --save '' --appendonly no
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           ports:
             - containerPort: 6379
           env:
@@ -46,3 +69,9 @@ spec:
             tcpSocket:
               port: 6379
             timeoutSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 1Mi }
