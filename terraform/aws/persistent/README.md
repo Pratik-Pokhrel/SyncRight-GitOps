@@ -10,9 +10,15 @@ prices). The EKS cluster lives in a separate session stack that is destroyed aft
 1. Check the account with the named profile:
    `aws sts get-caller-identity --profile syncright --region ap-southeast-2` must show the account you
    expect. Always pass `--profile` and `--region`, never rely on the default.
-2. If the `syncright` profile was made with `aws login` and `terraform plan` later fails with a credentials
-   error, tell me: the fallback is a profile with IAM user keys (the provider's support for login
-   sessions is unverified).
+2. Terraform's AWS provider (5.100) cannot read an `aws login` session: `terraform plan` fails with
+   "No valid credential sources found". Once per machine, add a bridge profile that asks the CLI for
+   the credentials:
+   ```powershell
+   Add-Content -Path "$env:USERPROFILE\.aws\config" -Value "`n[profile syncright-tf]`nregion = ap-southeast-2`ncredential_process = aws configure export-credentials --profile syncright --format process"
+   ```
+   Check it with `aws sts get-caller-identity --profile syncright-tf --region ap-southeast-2` and use
+   `syncright-tf` as the profile in `terraform.tfvars`. When the session expires, run
+   `aws login --profile syncright` again; the bridge profile follows it.
 3. Copy `terraform.tfvars.example` to `terraform.tfvars` and put the 12-digit account ID and the
    profile name in it.
 4. `terraform init`
