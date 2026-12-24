@@ -25,11 +25,24 @@ spec:
       labels:
         app: frontend
     spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       imagePullSecrets:
         - name: dockerhub
       containers:
         - name: frontend
           image: pratikpokhrel2/syncright-k8s-client:8c61ce4
+          # nginx:alpine starts its master process as root to bind port 80, create its cache
+          # folders and switch the workers to the nginx user, so it cannot run as non-root yet.
+          # Everything else is dropped. Fully non-root needs an unprivileged nginx image on port
+          # 8080 (an app-repo change).
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "NET_BIND_SERVICE", "SETGID", "SETUID"]
           ports:
             - containerPort: 80
           resources:

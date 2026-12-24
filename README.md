@@ -54,7 +54,7 @@ Full steps, teardown order and state recovery are in [terraform/aws/persistent/R
 
 ## Status
 
-Done: phases 1-5 on the local cluster, the same-origin app images and the CI pipeline, a passing smoke test, the AWS persistent stack (delegated zone, issued certificate). Next: the AWS session stack (VPC, EKS, load balancer controller, External Secrets), an `aws` overlay and a second ArgoCD Application. Known hardening still to do before the AWS overlay goes live: split the Mongo root password from the app, add pod `securityContext`, restrict who can reach the load balancer.
+Done: phases 1-5 on the local cluster, the same-origin app images and the CI pipeline, a passing smoke test, the AWS persistent stack (delegated zone, issued certificate). Pod hardening: Pod Security `baseline` is enforced on the namespace; Mongo, Redis, the backend and the dump job run as non-root with no Linux capabilities; no app pod gets a Kubernetes API token; the Redis password is off the command line. Next: the AWS session stack (VPC, EKS, load balancer controller, External Secrets), an `aws` overlay and a second ArgoCD Application. Still to do before the AWS overlay goes live: a separate Mongo user for the app, a non-root frontend image, limits on outbound traffic, and restricting who can reach the load balancer.
 
 ## Roadmap
 

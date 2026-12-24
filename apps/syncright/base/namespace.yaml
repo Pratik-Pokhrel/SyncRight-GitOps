@@ -2,6 +2,17 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: syncright
+  labels:
+    # Pod Security Admission: refuse privileged pods and host access outright (baseline: no
+    # privileged mode, host namespaces, hostPath volumes or extra capabilities) and warn about
+    # anything short of the strictest profile (restricted). Expected warnings: the nginx
+    # frontend (its master process starts as root) and the short-lived restore-test pod. The
+    # audit label only shows up where the API server writes an audit log; kubeadm does not turn
+    # one on by default. No *-version labels on purpose: the checks follow each cluster's own
+    # version.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
   annotations:
     # Deleting the namespace deletes the Mongo PVC and its data. Never let a git change do that.
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
