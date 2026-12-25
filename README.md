@@ -23,7 +23,7 @@ SyncRight-GitOps/
 │  └─ syncright/  Kustomize: base/ (shared manifests, sealed secrets) and overlays/local/ (watched by ArgoCD)
 ├─ argocd/        ArgoCD Application definitions
 ├─ platform/      Helm values and the cert issuer
-├─ scripts/       bootstrap.sh, preflight-check.sh, smoke-test.sh, etcd-backup.sh, mongo-restore-test.sh, incident-logger.sh
+├─ scripts/       bootstrap.sh, preflight-check.sh, smoke-test.sh, etcd-backup.sh, mongo-restore-test.sh, mongo-init-test.sh, incident-logger.sh
 ├─ terraform/     local/ platform layer (Helm releases); aws-proof/ throwaway EKS proof run (already destroyed);
 │                 aws/persistent/ Route 53 zone, ACM certificate and empty secret (cheap, long-lived)
 ├─ .gitignore
@@ -54,7 +54,7 @@ Full steps, teardown order and state recovery are in [terraform/aws/persistent/R
 
 ## Status
 
-Done: phases 1-5 on the local cluster, the same-origin app images and the CI pipeline, a passing smoke test, the AWS persistent stack (delegated zone, issued certificate). Pod hardening: Pod Security `baseline` is enforced on the namespace; Mongo, Redis, the backend and the dump job run as non-root with no Linux capabilities; no app pod gets a Kubernetes API token; the Redis password is off the command line. The backend logs in to Mongo as its own user, `syncright_app`, which can only read and write the `syncright` database; only Mongo itself, the dump job and the restore test still use root. That user was created by hand on 2026-12-25, so a fresh Mongo volume needs it created again. Next: the AWS session stack (VPC, EKS, load balancer controller, External Secrets), an `aws` overlay and a second ArgoCD Application. Still to do before the AWS overlay goes live: creating the app's Mongo user automatically on a fresh Mongo (an init script), a non-root frontend image, limits on outbound traffic, and restricting who can reach the load balancer.
+Done: phases 1-5 on the local cluster, the same-origin app images and the CI pipeline, a passing smoke test, the AWS persistent stack (delegated zone, issued certificate). Pod hardening: Pod Security `baseline` is enforced on the namespace; Mongo, Redis, the backend and the dump job run as non-root with no Linux capabilities; no app pod gets a Kubernetes API token; the Redis password is off the command line. The backend logs in to Mongo as its own user, `syncright_app`, which can only read and write the `syncright` database; only Mongo itself, the dump job and the restore test still use root. On the existing volume that user was created by hand on 2026-12-25; a new Mongo volume should create it by itself from the same URI (an init script in `2-mongo.yaml`), which is not proven yet. Next: the AWS session stack (VPC, EKS, load balancer controller, External Secrets), an `aws` overlay and a second ArgoCD Application. Still to do before the AWS overlay goes live: running `scripts/mongo-init-test.sh` once the init script has synced, a non-root frontend image, limits on outbound traffic, and restricting who can reach the load balancer.
 
 ## Roadmap
 
