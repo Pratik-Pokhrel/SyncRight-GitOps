@@ -49,9 +49,9 @@ spec:
           # Only the secret keys the server reads (server/config/env.js), not the whole secret, so
           # MONGO_ROOT_PASSWORD and REDIS_PASSWORD are not passed in as separate values. MONGO_URI
           # logs in as the app's own Mongo user, syncright_app (read and write on the syncright
-          # database only, created by hand, see the README), so the root password never reaches
-          # this pod. REDIS_URL carries the Redis password, which the server needs. Every key
-          # listed must exist in the secret, or the pod will not start.
+          # database only; a new Mongo volume creates it, see 2-mongo.yaml), so the root password
+          # never reaches this pod. REDIS_URL carries the Redis password, which the server needs.
+          # Every key listed must exist in the secret, or the pod will not start.
           env:
             - name: MONGO_URI
               valueFrom:

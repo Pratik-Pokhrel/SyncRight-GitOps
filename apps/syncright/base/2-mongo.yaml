@@ -11,6 +11,45 @@ spec:
     - port: 27017
       name: mongo
 ---
+# Runs only when Mongo starts on an empty data directory (a new volume): the image's entrypoint runs
+# every *.js file in /docker-entrypoint-initdb.d once, right after it creates the root user. An
+# existing volume skips it. If the script fails, that first start fails; on the restart Mongo finds
+# its data files, skips init for good and runs without the app user, so the backend cannot log in.
+# To recover, create the user by hand or start again on an empty volume.
+# scripts/mongo-init-test.sh tries it on a throwaway copy of the pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mongo-init
+  namespace: syncright
+data:
+  create-app-user.js: |
+    // Creates the app's own user from APP_MONGO_URI, the same URI the backend logs in with, so the
+    // user name, password and database match it when the volume is created. Init never runs again,
+    // so a later password change in the secret has to be applied to the user by hand.
+    // trim(): a pasted secret often ends in a newline, which the app's driver ignores too.
+    const uri = (process.env.APP_MONGO_URI || "").trim();
+    const m = uri.match(/^mongodb:\/\/([^:@\/]+):([^@\/]+)@[^\/?]+\/([^?\s]+)(?:\?(.*))?$/);
+    if (!m) {
+      throw new Error("create-app-user: APP_MONGO_URI is missing or not mongodb://user:password@host/db. " +
+        "Mongo will restart without the app user: create it by hand or start again on an empty volume.");
+    }
+    const user = decodeURIComponent(m[1]);
+    const appDb = decodeURIComponent(m[3]);
+    // Option names are case-insensitive in the driver, so authSource is matched the same way.
+    const authSource = ((m[4] || "").match(/(?:^|&)authSource=([^&]+)/i) || [])[1];
+    const authDb = authSource ? decodeURIComponent(authSource) : appDb;
+    if (user === process.env.MONGO_INITDB_ROOT_USERNAME) {
+      print("create-app-user: the app logs in as root, so there is no user to create");
+    } else {
+      db.getSiblingDB(authDb).createUser({
+        user: user,
+        pwd: decodeURIComponent(m[2]),
+        roles: [{ role: "readWrite", db: appDb }],
+      });
+      print("create-app-user: created " + user + "@" + authDb + " with readWrite on " + appDb);
+    }
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -63,6 +102,13 @@ spec:
                 secretKeyRef:
                   name: syncright-secrets
                   key: MONGO_ROOT_PASSWORD
+            # For the init script (mongo-init above), which runs only on a new volume. It stays in
+            # the container's environment; scripts/mongo-init-test.sh also reads it in its copy.
+            - name: APP_MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: MONGO_URI
           resources:
             requests: { cpu: 100m, memory: 384Mi }
             limits: { cpu: 1000m, memory: 768Mi }
@@ -84,6 +130,13 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data/db
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: init
+          configMap:
+            name: mongo-init
   volumeClaimTemplates:
     - metadata:
         name: data
