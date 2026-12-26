@@ -1,0 +1,32 @@
+# Owner: Pratik Pokhrel
+# Date Created: 2026/12/25
+# Description: AWS session stack, part 1 of 2. The network, the EKS cluster with its one node and add-ons, and the
+#              IAM roles the in-cluster controllers use (EKS Pod Identity). Created at the start of a work session and
+#              destroyed at the end, because it bills by the hour. Part 2 (../2-platform) installs the controllers.
+#              State stays local and is gitignored.
+terraform {
+  required_version = ">= 1.8"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.75"
+    }
+  }
+}
+
+provider "aws" {
+  region  = var.region
+  profile = var.aws_profile
+
+  # Refuse to run against any other account, whatever credentials are active.
+  allowed_account_ids = [var.account_id]
+
+  default_tags {
+    tags = {
+      Project   = "syncright"
+      Stack     = "session"
+      ManagedBy = "terraform"
+    }
+  }
+}
