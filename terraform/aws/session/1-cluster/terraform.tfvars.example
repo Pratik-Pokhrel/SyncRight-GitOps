@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (gitignored). Same account and profile as the persistent stack.
+account_id        = "123456789012"
+aws_profile       = "syncright-tf"
+api_allowed_cidrs = ["203.0.113.10/32"] # your public IP; the session README shows how to look it up
+
+# Defaults are already right for this project:
+# cluster_name       = "syncright"
+# kubernetes_version = "1.36"
+# node_instance_type = "m7i-flex.large"
+# secret_name        = "syncright/app"
