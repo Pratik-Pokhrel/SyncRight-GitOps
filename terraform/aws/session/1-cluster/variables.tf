@@ -5,7 +5,7 @@ variable "region" {
 }
 
 variable "aws_profile" {
-  description = "Named AWS CLI profile to use: the syncright-tf bridge profile (persistent stack README, step 2). Required, so the default profile can never decide which account is used. allowed_account_ids is a second guard."
+  description = "Named AWS CLI profile to use: the syncright-tf bridge profile (see the persistent stack README). Required, so the default profile can never decide which account is used. allowed_account_ids is a second guard."
   type        = string
 
   validation {

@@ -1,6 +1,6 @@
 # EBS disks for the Mongo StatefulSet. The EBS CSI driver add-on (session stack, 1-cluster) creates them.
 # WaitForFirstConsumer creates the disk only once the pod is scheduled, so it lands in the node's zone.
-# Delete: removing the PVC (step 1 of ending a session) also deletes the disk, so nothing is left behind.
+# Delete: removing the PVC (the namespace delete in "Teardown order", session README) also deletes the disk, so nothing is left behind.
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:

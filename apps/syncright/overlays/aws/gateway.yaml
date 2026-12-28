@@ -6,7 +6,7 @@
 # listener hostname (made by terraform/aws/persistent). Gateway certificateRefs are not used by this controller.
 #
 # End of session, while the controller still runs: delete the Gateway, then the GatewayClass, then the namespace
-# (commands in terraform/aws/session/README.md, "End a session" step 1). The Gateway's finalizer makes the
+# (see "Teardown order" in terraform/aws/session/README.md). The Gateway's finalizer makes the
 # controller remove the ALB, its target groups and security groups, and ExternalDNS then removes the DNS record.
 # Destroying 2-platform before that would leave the ALB behind, or hang on the GatewayClass's finalizer. The
 # namespace delete also needs the controller: it removes the finalizers on the two configuration kinds below.
