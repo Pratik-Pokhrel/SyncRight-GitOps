@@ -76,9 +76,63 @@ resource "helm_release" "aws_load_balancer_controller" {
     # Only Gateway API is used. This webhook would also intercept every new Service (failure policy Fail),
     # so no Service could be created while the controller is down.
     enableServiceMutatorWebhook = false
+    # Send traffic straight to pod IPs (the VPC CNI gives pods VPC addresses), not through node ports. The aws
+    # overlay also sets ip per Service; this covers any Service it does not list.
+    defaultTargetType = "ip"
   })]
 
   depends_on = [kubernetes_manifest.gateway_api_crds, kubernetes_manifest.gateway_api_policy]
+}
+
+# --- ExternalDNS --------------------------------------------------------------------------------------------
+# Points the app's name in the Route 53 zone at the ALB, from the hostnames of the aws overlay's HTTPRoutes. The
+# zone is made by the persistent stack; 1-cluster links an IAM role that may change only that zone to this
+# service account. TXT records mark which names it owns, so it never touches the zone's other records (the CAA
+# and certificate validation records).
+data "aws_route53_zone" "app" {
+  name         = var.zone_name
+  private_zone = false
+}
+
+resource "helm_release" "external_dns" {
+  name             = "external-dns"
+  namespace        = "external-dns"
+  create_namespace = true
+  repository       = "https://kubernetes-sigs.github.io/external-dns/"
+  chart            = "external-dns"
+  version          = var.external_dns_chart_version
+
+  values = [yamlencode({
+    provider = { name = "aws" }
+    # Only HTTPRoutes. The chart then grants read access to Gateways, HTTPRoutes and namespaces only.
+    sources = ["gateway-httproute"]
+    # sync also deletes a record once its HTTPRoute or Gateway is gone, so ending a session (delete the Gateway
+    # first) leaves no record pointing at a deleted ALB. Required by the chart since 1.22.0.
+    policy     = "sync"
+    registry   = "txt"
+    txtOwnerId = var.cluster_name
+    # The app's name is the zone apex. Without a prefix the ownership TXT would be a-syncright.pokhrel.me, outside
+    # the zone, so ExternalDNS could create the A record but never update or delete it. With this one it is
+    # extdns-a.syncright.pokhrel.me (ExternalDNS docs/registry/txt.md, apex note). Never change it after the first
+    # session: the docs say the old TXT records would be orphaned. %%{ is Terraform's escape for a literal %{.
+    txtPrefix     = "extdns-%%{record_type}."
+    domainFilters = [var.zone_name]
+    extraArgs = {
+      "aws-zone-type"  = "public"
+      "zone-id-filter" = data.aws_route53_zone.app.zone_id
+      # The ALB has no IPv6 address, so an AAAA alias would point nowhere.
+      "exclude-record-types" = "AAAA"
+    }
+    # Pod Identity gives credentials but no region, and ExternalDNS has no region flag.
+    env = [{ name = "AWS_DEFAULT_REGION", value = var.region }]
+    serviceAccount = {
+      create = true
+      name   = "external-dns"
+    }
+  })]
+
+  # It watches Gateways and HTTPRoutes, so their CRDs must exist first.
+  depends_on = [kubernetes_manifest.gateway_api_crds]
 }
 
 # --- External Secrets Operator ------------------------------------------------------------------------------

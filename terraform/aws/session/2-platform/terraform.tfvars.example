@@ -4,3 +4,4 @@ aws_profile = "syncright-tf"
 
 # Defaults are already right for this project (versions are pinned in variables.tf):
 # cluster_name = "syncright"
+# zone_name    = "syncright.pokhrel.me"

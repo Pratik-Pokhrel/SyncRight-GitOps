@@ -95,7 +95,7 @@ module "eks" {
     }
     kube-proxy = {}
     coredns    = {}
-    # EBS volumes for Mongo and Redis. The add-on links its service account to the role in pod-identity.tf.
+    # EBS volumes for Mongo. The add-on links its service account to the role in pod-identity.tf.
     aws-ebs-csi-driver = {
       pod_identity_association = [{
         role_arn        = module.ebs_csi_pod_identity.iam_role_arn
@@ -110,7 +110,7 @@ module "eks" {
       instance_types = [var.node_instance_type]
       capacity_type  = "ON_DEMAND"
 
-      # One zone only: the EBS volumes for Mongo and Redis are zonal, so a replacement node must come up in
+      # One zone only: the EBS volumes for Mongo are zonal, so a replacement node must come up in
       # the same zone. The control plane still uses both subnets.
       subnet_ids = [module.vpc.public_subnets[0]]
 

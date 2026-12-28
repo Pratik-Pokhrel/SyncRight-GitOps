@@ -1,0 +1,135 @@
+# The public entry point. The AWS Load Balancer Controller (terraform/aws/session/2-platform) turns these objects
+# into one internet-facing ALB; ExternalDNS (same stack) points syncright.pokhrel.me at it, using the hostnames in
+# the HTTPRoutes and the ALB name the controller writes into the Gateway's status.
+#
+# No certificate ARN here (it contains the account ID): the controller finds the ISSUED ACM certificate for the
+# listener hostname (made by terraform/aws/persistent). Gateway certificateRefs are not used by this controller.
+#
+# End of session, while the controller still runs: delete the Gateway, then the GatewayClass, then the namespace
+# (commands in terraform/aws/session/README.md, "End a session" step 1). The Gateway's finalizer makes the
+# controller remove the ALB, its target groups and security groups, and ExternalDNS then removes the DNS record.
+# Destroying 2-platform before that would leave the ALB behind, or hang on the GatewayClass's finalizer. The
+# namespace delete also needs the controller: it removes the finalizers on the two configuration kinds below.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: aws-alb
+spec:
+  controllerName: gateway.k8s.aws/alb
+---
+apiVersion: gateway.k8s.aws/v1
+kind: LoadBalancerConfiguration
+metadata:
+  name: syncright
+  namespace: syncright # must be the Gateway's namespace
+spec:
+  scheme: internet-facing # set explicitly: internal would make it reachable only inside the VPC
+  listenerConfigurations:
+    - protocolPort: HTTPS:443
+      sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06 # TLS 1.2 and 1.3 only
+  loadBalancerAttributes:
+    # Socket.io keeps a WebSocket open for the whole visit. The ALB default of 60 s closes an idle one.
+    - key: idle_timeout.timeout_seconds
+      value: "3600"
+---
+# Targets are pod IPs (the VPC CNI gives each pod a VPC address), not node ports. One per Service.
+apiVersion: gateway.k8s.aws/v1
+kind: TargetGroupConfiguration
+metadata:
+  name: backend
+  namespace: syncright
+spec:
+  targetReference:
+    name: backend
+  defaultConfiguration:
+    targetType: ip
+    healthCheckConfig:
+      healthCheckPath: /health # same path as the pod's probes
+      healthCheckProtocol: HTTP
+      matcher:
+        httpCode: "200"
+---
+apiVersion: gateway.k8s.aws/v1
+kind: TargetGroupConfiguration
+metadata:
+  name: frontend
+  namespace: syncright
+spec:
+  targetReference:
+    name: frontend
+  defaultConfiguration:
+    targetType: ip
+    healthCheckConfig:
+      healthCheckPath: /
+      healthCheckProtocol: HTTP
+      matcher:
+        httpCode: "200"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: syncright
+  namespace: syncright
+spec:
+  gatewayClassName: aws-alb
+  infrastructure:
+    parametersRef:
+      group: gateway.k8s.aws
+      kind: LoadBalancerConfiguration
+      name: syncright
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: syncright.pokhrel.me
+      allowedRoutes:
+        namespaces: { from: Same }
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: syncright.pokhrel.me # also how the controller finds the certificate
+      allowedRoutes:
+        namespaces: { from: Same }
+---
+# Port 80 only redirects to HTTPS.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: syncright-redirect
+  namespace: syncright
+spec:
+  parentRefs:
+    - { name: syncright, sectionName: http }
+  hostnames: ["syncright.pokhrel.me"]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+# Same paths as the local Ingress. The controller orders rules by path length, so /socket.io and /api are matched
+# before /.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: syncright
+  namespace: syncright
+spec:
+  parentRefs:
+    - { name: syncright, sectionName: https }
+  hostnames: ["syncright.pokhrel.me"]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api }
+      backendRefs:
+        - { name: backend, port: 8000 }
+    # Socket.io connects at the origin root, not under /api, so it needs its own rule.
+    - matches:
+        - path: { type: PathPrefix, value: /socket.io }
+      backendRefs:
+        - { name: backend, port: 8000 }
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - { name: frontend, port: 80 }

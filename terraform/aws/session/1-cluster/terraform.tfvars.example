@@ -8,3 +8,4 @@ api_allowed_cidrs = ["203.0.113.10/32"] # your public IP; the session README sho
 # kubernetes_version = "1.36"
 # node_instance_type = "m7i-flex.large"
 # secret_name        = "syncright/app"
+# zone_name          = "syncright.pokhrel.me"

@@ -1,0 +1,80 @@
+# The EKS session cluster (terraform/aws/session). Same app as overlays/local, with the AWS pieces swapped in:
+#   - secrets come from Secrets Manager through External Secrets, not from Sealed Secrets (the sealed values are
+#     encrypted for the laptop cluster's controller, which does not exist here);
+#   - an ALB made by the AWS Load Balancer Controller from Gateway API objects replaces ingress-nginx;
+#   - Mongo's volume is an EBS disk (gp3) instead of local-path.
+# The database starts empty every session, so the nightly dump job and its volume are left out.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - storageclass.yaml
+  - external-secret.yaml
+  - gateway.yaml
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: syncright-config
+    namespace: syncright
+    literals:
+      - NODE_ENV=production
+      - PORT=8000
+      - CLIENT_URL=https://syncright.pokhrel.me
+      - JWT_ACCESS_EXPIRY=15m
+      - API_PREFIX=/api
+      - TRUST_PROXY_HOPS=1 # the ALB
+      - GOOGLE_REDIRECT_URI=https://syncright.pokhrel.me/api/auth/google/callback
+patches:
+  # Laptop-only objects from the base.
+  - patch: |-
+      $patch: delete
+      apiVersion: bitnami.com/v1alpha1
+      kind: SealedSecret
+      metadata:
+        name: syncright-secrets
+        namespace: syncright
+  # No pull secret on EKS. The pods' imagePullSecrets entry then has no Secret and the kubelet pulls anonymously,
+  # which works only while both app images are public. If they become private, add the Docker config as a key in
+  # syncright/app and an ExternalSecret of type kubernetes.io/dockerconfigjson named dockerhub.
+  - patch: |-
+      $patch: delete
+      apiVersion: bitnami.com/v1alpha1
+      kind: SealedSecret
+      metadata:
+        name: dockerhub
+        namespace: syncright
+  - patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: syncright
+        namespace: syncright
+  - patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-ingress-controller-to-web
+        namespace: syncright
+  - patch: |-
+      $patch: delete
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: mongo-dump
+        namespace: syncright
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: mongo-backup
+        namespace: syncright
+  # Mongo's disk.
+  - target:
+      kind: StatefulSet
+      name: mongo
+    patch: |-
+      - op: replace
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: gp3

@@ -1,9 +1,9 @@
 # Owner: Pratik Pokhrel
 # Date Created: 2026/12/25
 # Description: AWS session stack, part 2 of 2. Installs into the cluster made by ../1-cluster: the Gateway API CRDs,
-#              the AWS Load Balancer Controller and the External Secrets Operator. It is a separate stack because the
-#              Kubernetes provider must reach the cluster while planning, so it cannot plan in the run that creates
-#              the cluster. Apply after 1-cluster, destroy before it. State stays local and is gitignored.
+#              the AWS Load Balancer Controller, the External Secrets Operator and ExternalDNS. It is a separate stack
+#              because the Kubernetes provider must reach the cluster while planning, so it cannot plan in the run
+#              that creates the cluster. Apply after 1-cluster, destroy before it. State stays local and is gitignored.
 terraform {
   # Provider-defined functions (manifest_decode_multi) need Terraform 1.8 or later.
   required_version = ">= 1.8"
@@ -28,7 +28,7 @@ terraform {
   }
 }
 
-# Only reads (the cluster's address and VPC). Nothing in AWS is created by this stack.
+# Only reads (the cluster's address and VPC, and the Route 53 zone). Nothing in AWS is created by this stack.
 provider "aws" {
   region  = var.region
   profile = var.aws_profile
