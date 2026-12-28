@@ -62,3 +62,9 @@ variable "secret_name" {
   type        = string
   default     = "syncright/app"
 }
+
+variable "zone_name" {
+  description = "Route 53 zone made by the persistent stack. ExternalDNS may change records in this zone and no other. 2-platform must use the same name."
+  type        = string
+  default     = "syncright.pokhrel.me"
+}

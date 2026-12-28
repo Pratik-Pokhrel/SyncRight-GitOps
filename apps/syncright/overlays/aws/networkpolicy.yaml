@@ -1,0 +1,24 @@
+# Replaces the base rule for ingress-nginx, which does not run on EKS. The ALB sends traffic (and its
+# health checks) straight to the pod IPs from its own addresses in the two public subnets of the session
+# VPC (terraform/aws/session/1-cluster). The node and its pods use the first subnet too, so other pods
+# on the node are not blocked by this rule; the ALB's security group decides who reaches the ALB,
+# and by default it lets anyone in on 80 and 443.
+# Enforced by the VPC CNI network policy agent (enableNetworkPolicy in 1-cluster).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alb-to-web
+  namespace: syncright
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [frontend, backend] }
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.20.0.0/24 }
+        - ipBlock: { cidr: 10.20.1.0/24 }
+      ports:
+        - { protocol: TCP, port: 80 }
+        - { protocol: TCP, port: 8000 }

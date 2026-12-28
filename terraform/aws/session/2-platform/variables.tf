@@ -58,3 +58,15 @@ variable "external_secrets_chart_version" {
   type        = string
   default     = "3.0.0"
 }
+
+variable "zone_name" {
+  description = "Route 53 zone made by the persistent stack, the only zone ExternalDNS manages. Must match 1-cluster."
+  type        = string
+  default     = "syncright.pokhrel.me"
+}
+
+variable "external_dns_chart_version" {
+  description = "external-dns Helm chart. Chart 1.24.0 installs ExternalDNS v0.24.0."
+  type        = string
+  default     = "1.24.0"
+}

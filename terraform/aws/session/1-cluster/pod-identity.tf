@@ -61,3 +61,29 @@ module "external_secrets_pod_identity" {
     }
   }
 }
+
+# The hosted zone is created and kept by the persistent stack. Only its ID is looked up here.
+data "aws_route53_zone" "app" {
+  name         = var.zone_name
+  private_zone = false
+}
+
+module "external_dns_pod_identity" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "2.12.0"
+
+  name = "${var.cluster_name}-external-dns"
+
+  # It can change records in this one zone only (it can still list zone names and read records in other zones).
+  # With no zone ARN the module leaves out ChangeResourceRecordSets altogether.
+  attach_external_dns_policy    = true
+  external_dns_hosted_zone_arns = [data.aws_route53_zone.app.arn]
+
+  associations = {
+    main = {
+      cluster_name    = module.eks.cluster_name
+      namespace       = "external-dns"
+      service_account = "external-dns"
+    }
+  }
+}
