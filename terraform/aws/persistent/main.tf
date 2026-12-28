@@ -12,7 +12,7 @@ resource "aws_route53_zone" "main" {
 
   lifecycle {
     # A recreated zone gets four new name servers, which breaks the hand-made delegation at the
-    # registrar. To tear down on purpose, see "Tearing down" in the README.
+    # registrar. To tear down on purpose, see "Teardown order" in the README.
     prevent_destroy = true
 
     precondition {
@@ -65,7 +65,7 @@ resource "aws_route53_record" "cert_validation" {
 # Deliberately no aws_acm_certificate_validation resource: it would make "apply" wait (up to
 # 75 minutes) for a delegation that is done by hand at the registrar. Check the status instead:
 #   aws acm describe-certificate --certificate-arn <arn> --profile <profile> --region <region> --query Certificate.Status
-# ACM gives up after 72 hours (status VALIDATION_TIMED_OUT). See the README for what to do then.
+# ACM gives up after 72 hours (status VALIDATION_TIMED_OUT). The README says what happens then.
 
 # An empty container. The app's secret values are typed in by hand in the console, so they never
 # reach this state file. No aws_secretsmanager_secret_version on purpose.

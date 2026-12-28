@@ -24,7 +24,7 @@ output "certificate_arn" {
 }
 
 output "certificate_status" {
-  description = "The status at the last apply or refresh. It is not live (and a refresh would drop a timed-out certificate from state): use the describe-certificate command in the README."
+  description = "The status at the last apply or refresh. It is not live (and a refresh would drop a timed-out certificate from state): check it live with aws acm describe-certificate."
   value       = aws_acm_certificate.app.status
 }
 
