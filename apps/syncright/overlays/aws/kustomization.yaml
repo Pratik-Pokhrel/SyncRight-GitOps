@@ -3,7 +3,8 @@
 #     encrypted for the laptop cluster's controller, which does not exist here);
 #   - an ALB made by the AWS Load Balancer Controller from Gateway API objects replaces ingress-nginx;
 #   - Mongo's volume is an EBS disk (gp3) instead of local-path.
-# The database starts empty every session, so the nightly dump job and its volume are left out.
+# The database starts empty every session, so the nightly dump job and its volume are left out, and a Job creates
+# the admin account (seed-admin.yaml).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -12,6 +13,7 @@ resources:
   - external-secret.yaml
   - gateway.yaml
   - networkpolicy.yaml
+  - seed-admin.yaml
 configMapGenerator:
   - name: syncright-config
     namespace: syncright
@@ -78,3 +80,15 @@ patches:
       - op: replace
         path: /spec/volumeClaimTemplates/0/spec/storageClassName
         value: gp3
+# The seed Job runs the backend image; copy its tag from the backend Deployment so only one place sets it.
+replacements:
+  - source:
+      kind: Deployment
+      name: backend
+      fieldPath: spec.template.spec.containers.[name=backend].image
+    targets:
+      - select:
+          kind: Job
+          name: seed-admin
+        fieldPaths:
+          - spec.template.spec.containers.[name=seed].image

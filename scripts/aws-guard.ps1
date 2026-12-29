@@ -11,7 +11,8 @@
   start  Checks the AWS account and that the caller's public IP is in api_allowed_cidrs, applies
          1-cluster and 2-platform (Terraform shows each plan and asks before applying), writes the
          syncright-eks kubeconfig context, checks the cluster, deploys the app (through the laptop
-         ArgoCD with -ArgoCD, otherwise with kubectl) and waits for the load balancer and DNS record.
+         ArgoCD with -ArgoCD, otherwise with kubectl), waits for the load balancer and DNS record, then
+         for the admin seed Job.
   stop   Lets ArgoCD go of the app (-ArgoCD), deletes the Gateway, the GatewayClass and the namespace
          in that order, waits until the EBS volume and the DNS records are gone, removes the cluster
          from ArgoCD (-ArgoCD), destroys 2-platform then 1-cluster (Terraform asks before each),
@@ -145,7 +146,9 @@ function Test-ClusterHealthy {
   if ($ready.Count -lt 1) { throw 'No Ready node.' }
   Write-Ok "$($ready.Count) node(s) Ready"
   $settled = Wait-Until 'all pods to run' 5 15 {
-    $notRunning = kubectl --context $Context get pods -A --field-selector 'status.phase!=Running,status.phase!=Succeeded' -o name
+    # Failed seed pods are left out: Test-Seed reports them, and they must not block the next start.
+    $notRunning = kubectl --context $Context get pods -A -l 'app!=seed-admin' -o name `
+      --field-selector 'status.phase!=Running,status.phase!=Succeeded'
     if ($LASTEXITCODE -ne 0) { return $false }
     -not "$notRunning".Trim()
   }
@@ -202,6 +205,40 @@ function Wait-ForSite {
   Write-Ok "A record for $Zone exists"
 }
 
+# The site works without the admin account, so a failed seed only warns, with ArgoCD and with kubectl.
+function Test-Seed {
+  Write-Step 'Admin seed'
+  $script:SeedResult = $null
+  $script:SeedSeen = $false
+  $script:SeedMissing = $false
+  $seedStart = Get-Date
+  Wait-Until 'the seed Job to finish' 15 10 {
+    # --ignore-not-found: a Job that is not there gives no output and no error.
+    $json = kubectl --context $Context get job seed-admin -n $Namespace --ignore-not-found -o json
+    if ($LASTEXITCODE -ne 0) { return $false }
+    if (-not "$json".Trim()) {
+      # Never seen after 90 seconds: it was not deployed. Once seen, a gap is ArgoCD recreating it.
+      if (-not $script:SeedSeen -and ((Get-Date) - $seedStart).TotalSeconds -ge 90) { $script:SeedMissing = $true }
+      return $script:SeedMissing
+    }
+    $script:SeedSeen = $true
+    $job = ($json | Out-String) | ConvertFrom-Json
+    $done = @($job.status.conditions |
+      Where-Object { ($_.type -eq 'Complete' -or $_.type -eq 'Failed') -and $_.status -eq 'True' })
+    if ($done.Count) { $script:SeedResult = $done[0].type }
+    [bool]$script:SeedResult
+  } | Out-Null
+  if ($script:SeedMissing) {
+    Write-Warn 'No seed-admin Job in what was deployed (ArgoCD deploys the main branch; is this change merged?)'
+    return
+  }
+  kubectl --context $Context logs -l app=seed-admin -n $Namespace --prefix --tail=5
+  $logs = "kubectl --context $Context logs -l app=seed-admin -n $Namespace --prefix"
+  if ($script:SeedResult -eq 'Complete') { Write-Ok 'seed Job finished (its last log lines say what it did)' }
+  elseif ($script:SeedResult -eq 'Failed') { Write-Warn "The seed Job failed: $logs" }
+  else { Write-Warn "The seed Job did not finish in 15 minutes: $logs" }
+}
+
 function Start-Session {
   Assert-AccountAndIp
   if (Get-OpenSessionStart) { Write-Warn 'The log has a start with no stop. If a cluster is still running, run stop first.' }
@@ -220,6 +257,7 @@ function Start-Session {
   Test-ClusterHealthy
   if ($ArgoCD) { Deploy-WithArgoCD } else { Deploy-WithKubectl }
   Wait-ForSite
+  Test-Seed
 
   Write-Step 'Session running'
   Write-Host " Open https://$Zone (the first lookup can take a minute)."
