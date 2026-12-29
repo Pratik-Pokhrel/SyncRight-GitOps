@@ -1,0 +1,27 @@
+# The app on the EKS session cluster, deployed by the laptop ArgoCD (hub) from the aws overlay.
+#
+# The destination is the cluster's registered NAME, not its URL: the session cluster is rebuilt every
+# session with a new API endpoint, and registering it again under the same name keeps this file valid.
+# Until the cluster is registered, ArgoCD shows this Application as unable to reach its destination.
+#
+# No resources-finalizer on purpose: deleting this Application leaves the deployed objects in place, so
+# the session teardown can delete them in its fixed order (Gateway, GatewayClass, namespace) while the
+# controllers still run. See "Teardown order" in terraform/aws/session/README.md.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: syncright-aws
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Pratik-Pokhrel/SyncRight-GitOps
+    targetRevision: main
+    path: apps/syncright/overlays/aws
+  destination:
+    name: syncright-eks
+    namespace: syncright
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

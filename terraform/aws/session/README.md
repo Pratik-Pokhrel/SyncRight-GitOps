@@ -32,6 +32,13 @@ load balancer controller turns into an internet-facing ALB with the ACM certific
 builds `syncright-secrets` from `syncright/app`, and a gp3 EBS volume for Mongo. ExternalDNS points
 `syncright.pokhrel.me` at the ALB.
 
+The laptop ArgoCD deploys the overlay with a second Application,
+[`argocd/syncright-aws-app.yaml`](../../../argocd/syncright-aws-app.yaml) (not tried yet; the 2026-12-28
+session applied the overlay with kubectl). Each session the new cluster is registered with ArgoCD under the
+fixed name `syncright-eks`, and the Application targets that name rather than the cluster's URL, which
+changes every session. ArgoCD reaches the cluster's public API endpoint, so it needs the same
+`api_allowed_cidrs` entry as the person running Terraform.
+
 ## Requirements
 
 - The persistent stack is applied, and the AWS profile Terraform uses can read an `aws login` session
@@ -64,13 +71,18 @@ stacks.
   CNI's default mode a new pod is open for the few seconds until its policies attach.
 - The kubeconfig context is named `syncright-eks`, so commands can name the cluster explicitly and never
   reach the laptop cluster by mistake.
+- Registering the cluster with ArgoCD creates an `argocd-manager` service account with cluster-admin
+  rights in EKS and stores its token in the laptop ArgoCD. The token dies with the cluster at the end of
+  the session.
 
 ## Teardown order
 
 The controllers create AWS resources that Terraform does not track: the ALB (for the Gateway), its DNS
 record (ExternalDNS) and the EBS volume (for Mongo's volume claim). Left behind, they keep billing, or in
 the record's case point at nothing. So they are deleted through Kubernetes first, while the controllers
-still run:
+still run. ArgoCD lets go of the app first: the `syncright-aws` Application has no resources finalizer,
+so deleting it without cascading stops the sync (and its self-heal, which would recreate what is deleted)
+and leaves the deployed objects in place. Then, in this order:
 
 1. The Gateway. Its finalizer makes the controller remove the ALB, its target groups and security
    groups, and ExternalDNS then removes the A record and its `extdns-a` TXT record.
@@ -81,8 +93,8 @@ still run:
    load balancer and target group configuration objects.
 
 Then `2-platform` is destroyed, then `1-cluster`. `2-platform` creates nothing in AWS, so if its destroy
-fails after the steps above, destroying `1-cluster` still leaves nothing behind. Once ArgoCD manages the
-app, it has to let go of the app first, or it recreates what was deleted.
+fails after the steps above, destroying `1-cluster` still leaves nothing behind. The cluster is also
+removed from ArgoCD, so the laptop ArgoCD does not keep trying to reach a cluster that no longer exists.
 
 ## Notes
 
@@ -97,5 +109,5 @@ app, it has to let go of the app first, or it recreates what was deleted.
   keep billing until deleted by hand. The free leftovers are the IAM roles starting with `syncright-` or
   `main-eks-node-group-`, customer-managed IAM policies starting with `AmazonEKS_` (made by the Pod
   Identity module), and an EC2 launch template starting with `main-`.
-- **Not here yet:** a seed job (every session starts with an empty database), registering the cluster
-  with the laptop ArgoCD, and a guard script that runs both folders and logs the hours.
+- **Not here yet:** a seed job (every session starts with an empty database) and a guard script that
+  runs both folders and logs the hours.
