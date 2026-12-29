@@ -22,3 +22,24 @@ spec:
       ports:
         - { protocol: TCP, port: 80 }
         - { protocol: TCP, port: 8000 }
+---
+# Lets the admin seed Job (seed-admin.yaml) reach Mongo. The base rule allows only the backend and the dump job,
+# which is not used here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-seed-to-mongo
+  namespace: syncright
+spec:
+  podSelector:
+    matchLabels:
+      app: mongo
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: seed-admin
+      ports:
+        - { protocol: TCP, port: 27017 }

@@ -1,0 +1,153 @@
+# Owner: Pratik Pokhrel
+# Creates the app's admin account on EKS. Each session starts with an empty database, so without this the admin
+# pages cannot be used. The account comes from three keys in the Secrets Manager secret syncright/app
+# (SEED_ADMIN_USERNAME, SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD), which the ExternalSecret copies into
+# syncright-secrets with the rest. No credential is kept in Git.
+#
+# The Job uses the backend image and the app's own User model, so the password is hashed exactly as a normal
+# sign-up hashes it. The image tag is copied from the backend Deployment by the overlay (replacements in
+# kustomization.yaml), so the two never drift apart.
+#
+# It is safe to run more than once: an existing user with that email is never changed. If that user is an admin
+# the Job succeeds; if not (someone signed up with the email first) it fails, so the problem shows up. If the
+# three keys are not all in the secret, it logs that and exits successfully.
+#
+# It is an ordinary Job under both ArgoCD and kubectl apply -k. ArgoCD leaves it out of the app's health, so a
+# failed seed never holds up the app; the guard script's start (scripts/aws-guard.ps1) checks it. ArgoCD deletes
+# and recreates the Job on every full sync (an auto-sync after a new commit, or a manual sync), not only when the
+# image or script changes; that is safe because the seed is idempotent. A self-heal sync re-applies only the
+# objects that drifted, so it does not re-run the seed. With kubectl apply -k on a live cluster, changing the
+# image or the script needs "kubectl delete job seed-admin -n syncright" first (the pod template is immutable),
+# and an unchanged re-apply does not run it again. It retries reaching Mongo for about 10 minutes (30 attempts),
+# within the Job's activeDeadlineSeconds of 900. Exit code 2 (invalid values, or the email belongs to a user who
+# is not an admin) fails the Job at once, because a retry cannot fix it; anything else exits 1 and is retried up
+# to twice.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed-admin
+  namespace: syncright
+  annotations:
+    # A Job's pod template cannot be changed, so ArgoCD deletes and recreates the Job on every full sync (an
+    # auto-sync after a new commit, or a manual sync). That runs the seed again, which is safe because it is
+    # idempotent; a self-heal sync re-applies only the objects that drifted, so it does not re-run the seed.
+    argocd.argoproj.io/sync-options: Replace=true,Force=true
+    # A failed seed must not mark the app Degraded: the site works without the admin account.
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 900
+  # Exit code 2 (invalid values, or the email belongs to a user who is not an admin) fails the Job at once,
+  # because a retry cannot fix it; anything else exits 1 and is retried up to twice.
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes: { containerName: seed, operator: In, values: [2] }
+  template:
+    metadata:
+      labels:
+        app: seed-admin
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: dockerhub
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # the image's USER node, as in the backend
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: seed
+          image: backend-image-set-by-kustomization # replaced with the backend Deployment's image
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          env:
+            # The app's own Mongo user (read and write on the syncright database only), as the backend uses.
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: MONGO_URI
+            - name: SEED_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: SEED_ADMIN_USERNAME
+                  optional: true
+            - name: SEED_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: SEED_ADMIN_EMAIL
+                  optional: true
+            - name: SEED_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: syncright-secrets
+                  key: SEED_ADMIN_PASSWORD
+                  optional: true
+          workingDir: /app # so "mongoose" resolves to the app's own copy, the one the User model uses
+          command: ["node", "--input-type=module", "-e"]
+          args:
+            - |
+              import mongoose from "mongoose";
+              import User from "/app/models/User.js";
+
+              const { MONGO_URI, SEED_ADMIN_USERNAME: username, SEED_ADMIN_EMAIL: email,
+                SEED_ADMIN_PASSWORD: password } = process.env;
+              if (!username || !email || !password) {
+                console.log("SEED_ADMIN_USERNAME, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD are not all set; " +
+                  "no admin seeded.");
+                process.exit(0);
+              }
+
+              // Neither the email nor the password may be logged, and mongoose error messages can carry both,
+              // so the catch below prints only field names, error names and codes.
+              // Exit code 2 (invalid values, or the email belongs to a user who is not an admin) fails the Job at
+              // once, because a retry cannot fix it; anything else exits 1 and is retried up to twice.
+              try {
+                // Check the values first: bad input needs no database and no retry.
+                const user = new User({ username, email, password, role: "admin", authProvider: "local" });
+                await user.validate();
+
+                // Mongo may still be starting (or creating the app user on a new volume).
+                for (let attempt = 1; ; attempt++) {
+                  try {
+                    await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
+                    break;
+                  } catch (err) {
+                    if (attempt >= 30) throw err;
+                    // No err.message: with a badly encoded MONGO_URI it can carry part of the password.
+                    const code = err.code ? ` (code ${err.code})` : "";
+                    console.log(`Mongo not ready: ${err.name}${code}, attempt ${attempt} of 30`);
+                    await new Promise((resolve) => setTimeout(resolve, 10000));
+                  }
+                }
+
+                const existing = await User.findOne({ email: user.email });
+                if (!existing) {
+                  await user.save();
+                  console.log("Admin user created.");
+                } else if (existing.role === "admin") {
+                  console.log("Admin already exists; nothing changed.");
+                } else {
+                  console.log("A user with the seed email already exists but is not an admin; not changed.");
+                  process.exitCode = 2;
+                }
+              } catch (err) {
+                if (err.name === "ValidationError") {
+                  const fields = Object.entries(err.errors).map(([path, e]) => `${path} (${e.kind})`);
+                  console.log(`Seed failed: invalid ${fields.join(", ")}`);
+                } else {
+                  console.log(`Seed failed: ${err.name}${err.code ? ` (code ${err.code})` : ""}`);
+                }
+                process.exitCode = err.name === "ValidationError" ? 2 : 1;
+              }
+              await mongoose.disconnect().catch(() => {});
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }

@@ -35,7 +35,8 @@ Expect 5 resources in the first plan. The zone, certificate and secret have `pre
   provider's behaviour and has not been tested against a live account.
 - **Secret values stay out of Terraform.** Terraform creates the secret empty and its values are set
   outside it, because anything passed through Terraform ends up in the state file in plain text. The
-  keys are the ones in the base's `syncright-secrets`.
+  keys are the ones in the base's `syncright-secrets`, plus three optional `SEED_ADMIN_*` keys for the
+  admin seed Job in the `aws` overlay.
 - **State.** State is local and gitignored, and is backed up outside the repo. If it is lost, the stack
   is brought back with temporary `import` blocks rather than a new apply, which would create a second
   zone with different name servers. Import blocks run inside a normal plan, so the certificate is read

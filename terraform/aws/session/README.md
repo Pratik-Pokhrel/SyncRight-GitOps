@@ -30,8 +30,8 @@ only when it starts, so `2-platform` installs them before the controller.
 
 The app runs on it through the [`aws` overlay](../../../apps/syncright/overlays/aws): a Gateway that the
 load balancer controller turns into an internet-facing ALB with the ACM certificate, an ExternalSecret that
-builds `syncright-secrets` from `syncright/app`, and a gp3 EBS volume for Mongo. ExternalDNS points
-`syncright.pokhrel.me` at the ALB.
+builds `syncright-secrets` from `syncright/app`, a gp3 EBS volume for Mongo, and a Job that creates the
+app's admin account in the empty database. ExternalDNS points `syncright.pokhrel.me` at the ALB.
 
 The laptop ArgoCD deploys the overlay with a second Application,
 [`argocd/syncright-aws-app.yaml`](../../../argocd/syncright-aws-app.yaml), first used on 2026-12-29 (the
@@ -47,7 +47,9 @@ changes every session. ArgoCD reaches the cluster's public API endpoint, so it n
 - `terraform.tfvars` in each folder (gitignored), made from `terraform.tfvars.example`: the account ID in
   both, and the caller's public IP as `/32` in `api_allowed_cidrs` (`1-cluster`).
 - To run the app: the secret `syncright/app` holds the same 14 keys as the base's `syncright-secrets`,
-  with the database keys pointing at the in-cluster `mongo` and `redis` Services. The Google OAuth client
+  with the database keys pointing at the in-cluster `mongo` and `redis` Services, plus
+  `SEED_ADMIN_USERNAME`, `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` for the admin account (without
+  them the seed Job logs that and creates nothing). The Google OAuth client
   lists `https://syncright.pokhrel.me/api/auth/google/callback` as a redirect URI. EKS gets no Docker Hub
   pull secret, so both app images must be public.
 
@@ -111,10 +113,17 @@ removed from ArgoCD, so the laptop ArgoCD does not keep trying to reach a cluste
   `main-eks-node-group-`, customer-managed IAM policies starting with `AmazonEKS_` (made by the Pod
   Identity module), and an EC2 launch template starting with `main-`.
 - **Guard script.** [`scripts/aws-guard.ps1`](../../../scripts/aws-guard.ps1) runs a whole session from
-  Windows: `start` checks the account and the caller's IP, applies both folders, checks the cluster,
-  deploys the app (through ArgoCD with `-ArgoCD`) and waits for the load balancer and DNS record; `stop`
-  runs the teardown order above, refuses to destroy while an EBS volume is still there, destroys both
-  folders and runs the leftover checks; `check` runs only the leftover checks; `hours` totals the logged
-  session hours (the log is gitignored). Terraform's own prompts are left to the person running it.
-  Written on 2026-12-29, not run against AWS yet.
-- **Not here yet:** a seed job (every session starts with an empty database).
+  Windows: `start` checks the account and the caller's IP, applies both folders, checks the cluster, deploys
+  the app (through ArgoCD with `-ArgoCD`), waits for the load balancer and DNS record, then for the admin
+  seed Job; `stop` runs the teardown order above, refuses to destroy while an EBS volume is still there,
+  destroys both folders and runs the leftover checks; `check` runs only the leftover checks; `hours` totals
+  the logged session hours (the log is gitignored). Terraform's own prompts are left to the person running
+  it. Written on 2026-12-29, not run against AWS yet.
+- **Admin seed:** every session starts with an empty database, so `seed-admin.yaml` in the overlay creates
+  the admin account from the three `SEED_ADMIN_*` keys, using the backend image and the app's own user
+  model. It is an ordinary Job. ArgoCD leaves it out of the app's health, so a failed seed never holds up
+  the app, and deletes and recreates it on every full sync (an auto-sync after a new commit, or a manual
+  sync), which is safe because the seed is idempotent; a self-heal sync re-applies only the objects that
+  drifted, so it does not re-run the seed. It changes nothing if that email already belongs to an admin,
+  fails if it belongs to any other user, and logs neither the email nor the password. The guard script's
+  `start` waits for it and prints its last log lines. Written on 2026-12-29, not run on EKS yet.
