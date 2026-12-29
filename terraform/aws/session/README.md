@@ -7,12 +7,13 @@ price of 2026-12-24, its public IPv4 address $0.005, and a little for its disk).
 few cents an hour. The plan's figure of about $0.24 already includes the load balancer but assumed a lower
 node price. The zone, certificate and secret are in the [persistent stack](../persistent/README.md) and stay.
 
-**Status (2026-12-28):** the first session with the app. `1-cluster` and `2-platform` applied
-(`2-platform` created 15 resources), every cluster check passed (pod limit 110), and the `aws` overlay
-came up: the ExternalSecret synced all 14 keys, Mongo's gp3 volume bound, the Gateway got its ALB, and
-ExternalDNS published `syncright.pokhrel.me`. Login, rooms and the whiteboard worked for two users. The
-teardown order below left nothing behind. An earlier session on 2026-12-27, before ExternalDNS, tested
-the cluster without the app.
+**Status (2026-12-29):** two sessions have run the app. On 2026-12-28 the `aws` overlay was applied with
+kubectl: the ExternalSecret synced all 14 keys, Mongo's gp3 volume bound, the Gateway got its ALB,
+ExternalDNS published `syncright.pokhrel.me`, and login, rooms and the whiteboard worked for two users. On
+2026-12-29 the laptop ArgoCD deployed the same overlay through the `syncright-aws` Application (`Synced`
+and `Healthy`), and its self-heal recreated a Deployment that was deleted by hand. Both teardowns, in the
+order below, left nothing behind (`1-cluster` destroys 58 resources, `2-platform` 15). An earlier session
+on 2026-12-27, before ExternalDNS, tested the cluster without the app.
 
 ## What it creates
 
@@ -33,8 +34,8 @@ builds `syncright-secrets` from `syncright/app`, and a gp3 EBS volume for Mongo.
 `syncright.pokhrel.me` at the ALB.
 
 The laptop ArgoCD deploys the overlay with a second Application,
-[`argocd/syncright-aws-app.yaml`](../../../argocd/syncright-aws-app.yaml) (not tried yet; the 2026-12-28
-session applied the overlay with kubectl). Each session the new cluster is registered with ArgoCD under the
+[`argocd/syncright-aws-app.yaml`](../../../argocd/syncright-aws-app.yaml), first used on 2026-12-29 (the
+2026-12-28 session applied the overlay with kubectl). Each session the new cluster is registered with ArgoCD under the
 fixed name `syncright-eks`, and the Application targets that name rather than the cluster's URL, which
 changes every session. ArgoCD reaches the cluster's public API endpoint, so it needs the same
 `api_allowed_cidrs` entry as the person running Terraform.
@@ -109,5 +110,11 @@ removed from ArgoCD, so the laptop ArgoCD does not keep trying to reach a cluste
   keep billing until deleted by hand. The free leftovers are the IAM roles starting with `syncright-` or
   `main-eks-node-group-`, customer-managed IAM policies starting with `AmazonEKS_` (made by the Pod
   Identity module), and an EC2 launch template starting with `main-`.
-- **Not here yet:** a seed job (every session starts with an empty database) and a guard script that
-  runs both folders and logs the hours.
+- **Guard script.** [`scripts/aws-guard.ps1`](../../../scripts/aws-guard.ps1) runs a whole session from
+  Windows: `start` checks the account and the caller's IP, applies both folders, checks the cluster,
+  deploys the app (through ArgoCD with `-ArgoCD`) and waits for the load balancer and DNS record; `stop`
+  runs the teardown order above, refuses to destroy while an EBS volume is still there, destroys both
+  folders and runs the leftover checks; `check` runs only the leftover checks; `hours` totals the logged
+  session hours (the log is gitignored). Terraform's own prompts are left to the person running it.
+  Written on 2026-12-29, not run against AWS yet.
+- **Not here yet:** a seed job (every session starts with an empty database).
