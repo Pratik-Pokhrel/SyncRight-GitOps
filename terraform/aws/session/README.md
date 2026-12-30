@@ -13,7 +13,8 @@ ExternalDNS published `syncright.pokhrel.me`, and login, rooms and the whiteboar
 2026-12-29 the laptop ArgoCD deployed the same overlay through the `syncright-aws` Application (`Synced`
 and `Healthy`), and its self-heal recreated a Deployment that was deleted by hand. Both teardowns, in the
 order below, left nothing behind (`1-cluster` destroys 58 resources, `2-platform` 15). An earlier session
-on 2026-12-27, before ExternalDNS, tested the cluster without the app.
+on 2026-12-27, before ExternalDNS, tested the cluster without the app. Since then `1-cluster` also makes the
+load balancer's security group, so it now creates and destroys 59 resources (not run yet).
 
 ## What it creates
 
@@ -21,7 +22,7 @@ Two Terraform folders. Apply them in order and destroy them in reverse.
 
 | Folder | Creates |
 |---|---|
-| `1-cluster` | VPC with two public subnets and no NAT gateway; EKS 1.36 with one m7i-flex.large node (first zone only, to match its EBS volumes); add-ons (VPC CNI with prefix delegation and NetworkPolicy enforcement, kube-proxy, CoreDNS, Pod Identity agent, EBS CSI driver); IAM roles for the EBS CSI driver, the load balancer controller, External Secrets and ExternalDNS |
+| `1-cluster` | VPC with two public subnets and no NAT gateway; EKS 1.36 with one m7i-flex.large node (first zone only, to match its EBS volumes); add-ons (VPC CNI with prefix delegation and NetworkPolicy enforcement, kube-proxy, CoreDNS, Pod Identity agent, EBS CSI driver); IAM roles for the EBS CSI driver, the load balancer controller, External Secrets and ExternalDNS; the load balancer's security group `syncright-alb` |
 | `2-platform` | Gateway API CRDs v1.6.0 (downloaded from the release and checked against a SHA-256), AWS Load Balancer Controller v3.8.0 (default target type `ip`), External Secrets Operator v3.0.0, ExternalDNS v0.24.0 (chart 1.24.0) |
 
 Why two folders: the Kubernetes provider has to reach the cluster while it plans, so it cannot plan in
@@ -68,10 +69,16 @@ stacks.
   records (named with the `extdns-` prefix), so the CAA and certificate validation records stay as they are.
 - No customer-managed KMS key and no control plane logs (both bill). EKS still envelope-encrypts all
   Kubernetes API data with an AWS owned key.
-- The load balancer accepts traffic from the whole internet on ports 80 and 443 (the controller's default).
-  Restricting who can reach it is a later hardening step, and must not put anyone's IP in this public repo.
-- The VPC CNI enforces Kubernetes NetworkPolicies, so the app's default-deny rules apply here too. In the
-  CNI's default mode a new pod is open for the few seconds until its policies attach.
+- Only the addresses in `site_allowed_cidrs` (or, if it is unset, `api_allowed_cidrs`) can reach the load
+  balancer on ports 80 and 443. `1-cluster` puts them into the security group `syncright-alb`, and the
+  overlay's LoadBalancerConfiguration names that group, so the addresses stay in the gitignored
+  `terraform.tfvars` and no public IP is in this repo. The controller would otherwise open both ports to the whole
+  internet. Written on 2026-12-29, not run yet.
+- The VPC CNI enforces Kubernetes NetworkPolicies, so the app's default-deny rules apply here too, for
+  incoming and outgoing traffic: each pod may connect only to DNS and what it needs (the backend to Mongo,
+  Redis and HTTPS on public addresses; the seed Job to Mongo). In the CNI's default mode a new pod is open
+  for the few seconds until its policies attach. The outgoing rules were written on 2026-12-29 and have
+  not run on EKS yet.
 - The kubeconfig context is named `syncright-eks`, so commands can name the cluster explicitly and never
   reach the laptop cluster by mistake.
 - Registering the cluster with ArgoCD creates an `argocd-manager` service account with cluster-admin
@@ -87,8 +94,9 @@ still run. ArgoCD lets go of the app first: the `syncright-aws` Application has 
 so deleting it without cascading stops the sync (and its self-heal, which would recreate what is deleted)
 and leaves the deployed objects in place. Then, in this order:
 
-1. The Gateway. Its finalizer makes the controller remove the ALB, its target groups and security
-   groups, and ExternalDNS then removes the A record and its `extdns-a` TXT record.
+1. The Gateway. Its finalizer makes the controller remove the ALB, its target groups and its own
+   backend security group, and ExternalDNS then removes the A record and its `extdns-a` TXT record.
+   `syncright-alb` belongs to Terraform and goes away with `1-cluster`.
 2. The GatewayClass. Only the running controller can remove its finalizer. Left behind, it makes the
    `2-platform` destroy hang.
 3. The `syncright` namespace. This removes Mongo and its claim, so the EBS volume is deleted too (each
@@ -101,7 +109,8 @@ removed from ArgoCD, so the laptop ArgoCD does not keep trying to reach a cluste
 
 ## Notes
 
-- **API access list.** The cluster API is open only to `api_allowed_cidrs`. If the caller's IP changes
+- **API access list.** The cluster API is open only to `api_allowed_cidrs`. The same list also decides
+  who can open the site, unless `site_allowed_cidrs` is set. If the caller's IP changes
   during a session, applying `1-cluster` again updates it. That plan can also pick up a newer add-on
   version or node AMI, and a new AMI replaces the only node, so the app restarts.
 - **Gateway API CRDs.** `gateway_api_version` and `gateway_api_sha256` in `2-platform/variables.tf` change

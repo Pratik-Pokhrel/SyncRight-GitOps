@@ -36,7 +36,7 @@ spec:
         - name: dockerhub
       containers:
         - name: backend
-          image: pratikpokhrel2/syncright-k8s-server:8c61ce4
+          image: pratikpokhrel2/syncright-k8s-server:ca62232
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true # uploads are kept in memory and sent to Cloudinary

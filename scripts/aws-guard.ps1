@@ -1,6 +1,6 @@
 # Owner: Pratik Pokhrel
 # Date Created: 2026/12/29
-# Last Date Modified: 2026/12/29
+# Last Date Modified: 2026/12/30
 # Description: runs an AWS work session for Sync-Right (start, stop, leftover check, hours log)
 
 <#
@@ -8,11 +8,12 @@
   Runs an AWS work session for Sync-Right on EKS.
 
 .DESCRIPTION
-  start  Checks the AWS account and that the caller's public IP is in api_allowed_cidrs, applies
-         1-cluster and 2-platform (Terraform shows each plan and asks before applying), writes the
-         syncright-eks kubeconfig context, checks the cluster, deploys the app (through the laptop
-         ArgoCD with -ArgoCD, otherwise with kubectl), waits for the load balancer and DNS record, then
-         for the admin seed Job.
+  start  Checks the AWS account and that the caller's public IP is in api_allowed_cidrs (stops if
+         not), warns if site_allowed_cidrs is set and does not list it, applies 1-cluster and
+         2-platform (Terraform shows each plan and asks before applying), writes the syncright-eks
+         kubeconfig context, checks the cluster, deploys the app (through the laptop ArgoCD with
+         -ArgoCD, otherwise with kubectl), waits for the load balancer and DNS record, then for the
+         admin seed Job.
   stop   Lets ArgoCD go of the app (-ArgoCD), deletes the Gateway, the GatewayClass and the namespace
          in that order, waits until the EBS volume and the DNS records are gone, removes the cluster
          from ArgoCD (-ArgoCD), destroys 2-platform then 1-cluster (Terraform asks before each),
@@ -134,10 +135,19 @@ function Assert-AccountAndIp {
   if ("$actual".Trim() -ne $wanted) { throw 'The signed-in account is not the account_id in terraform.tfvars. Stopping.' }
   Write-Ok 'signed-in account matches terraform.tfvars'
   $ip = (Invoke-RestMethod -Uri 'https://checkip.amazonaws.com').Trim()
-  if ($tfvars -notmatch [regex]::Escape("$ip/32")) {
+  # Drop comments first, so a commented-out entry does not count.
+  $settings = $tfvars -replace '(?s)/\*.*?\*/', '' -replace '(?m)(#|//).*$', ''
+  $mine = [regex]::Escape("`"$ip/32`"")
+  $apiList = [regex]::Match($settings, '(?sm)^\s*api_allowed_cidrs\s*=\s*\[(.*?)\]')
+  if (-not $apiList.Success -or $apiList.Groups[1].Value -notmatch $mine) {
     throw 'Your public IP is not in api_allowed_cidrs. Update it in terraform\aws\session\1-cluster\terraform.tfvars, then run start again.'
   }
   Write-Ok 'your public IP is in api_allowed_cidrs'
+  # Unset means the site uses the api list, which was just checked.
+  $siteList = [regex]::Match($settings, '(?sm)^\s*site_allowed_cidrs\s*=\s*\[(.*?)\]')
+  if ($siteList.Success -and $siteList.Groups[1].Value -notmatch $mine -and $siteList.Groups[1].Value -notmatch [regex]::Escape('"0.0.0.0/0"')) {
+    Write-Warn 'Your public IP is not listed as a /32 in site_allowed_cidrs. Unless a wider range there covers it, the site will not open from here.'
+  }
 }
 
 function Test-ClusterHealthy {
@@ -243,7 +253,7 @@ function Start-Session {
   Assert-AccountAndIp
   if (Get-OpenSessionStart) { Write-Warn 'The log has a start with no stop. If a cluster is still running, run stop first.' }
 
-  Write-Step '1-cluster (billing starts; expect "58 to add" and nothing to change or destroy)'
+  Write-Step '1-cluster (billing starts; expect "59 to add" and nothing to change or destroy)'
   $startTime = Get-Date
   terraform "-chdir=$Cluster1" apply
   $code = $LASTEXITCODE
@@ -334,7 +344,7 @@ function Stop-Session {
     if (-not (Confirm-Continue 'Destroy 1-cluster anyway?')) { return }
   }
 
-  Write-Step '1-cluster destroy (expect "58 to destroy")'
+  Write-Step '1-cluster destroy (expect "59 to destroy")'
   Invoke-Checked '1-cluster destroy' { terraform "-chdir=$Cluster1" destroy }
 
   if (Test-ContextExists) { Invoke-Checked 'delete-context' { kubectl config delete-context $Context } }

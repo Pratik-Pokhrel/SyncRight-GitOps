@@ -25,7 +25,7 @@ variable "account_id" {
 }
 
 variable "cluster_name" {
-  description = "Name of the EKS cluster and its VPC. 2-platform must use the same name."
+  description = "Name of the EKS cluster and its VPC. 2-platform must use the same name. overlays/aws/gateway.yaml names the ALB security group \"<cluster_name>-alb\" (syncright-alb), so it must match too."
   type        = string
   default     = "syncright"
 
@@ -54,6 +54,17 @@ variable "api_allowed_cidrs" {
   validation {
     condition     = length(var.api_allowed_cidrs) > 0 && alltrue([for c in var.api_allowed_cidrs : can(cidrhost(c, 0)) && !strcontains(c, ":") && endswith(c, "/32")])
     error_message = "Every entry must be a single IP written as x.x.x.x/32."
+  }
+}
+
+variable "site_allowed_cidrs" {
+  description = "Who may open the app (the load balancer's ports 80 and 443). Unset means the same list as api_allowed_cidrs. Set [\"0.0.0.0/0\"] to open the site to everyone, for example for a demo."
+  type        = list(string)
+  default     = null
+
+  validation {
+    condition     = var.site_allowed_cidrs == null || (length(coalesce(var.site_allowed_cidrs, [])) > 0 && alltrue([for c in coalesce(var.site_allowed_cidrs, []) : can(cidrhost(c, 0)) && !strcontains(c, ":")]))
+    error_message = "Use IPv4 CIDRs such as x.x.x.x/32, or leave it unset."
   }
 }
 

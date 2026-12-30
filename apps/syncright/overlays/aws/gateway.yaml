@@ -7,7 +7,8 @@
 #
 # End of session, while the controller still runs: delete the Gateway, then the GatewayClass, then the namespace
 # (see "Teardown order" in terraform/aws/session/README.md). The Gateway's finalizer makes the
-# controller remove the ALB, its target groups and security groups, and ExternalDNS then removes the DNS record.
+# controller remove the ALB, its target groups and its own backend security group, and ExternalDNS then removes
+# the DNS record. The syncright-alb group belongs to Terraform and goes away with 1-cluster.
 # Destroying 2-platform before that would leave the ALB behind, or hang on the GatewayClass's finalizer. The
 # namespace delete also needs the controller: it removes the finalizers on the two configuration kinds below.
 apiVersion: gateway.networking.k8s.io/v1
@@ -24,6 +25,13 @@ metadata:
   namespace: syncright # must be the Gateway's namespace
 spec:
   scheme: internet-facing # set explicitly: internal would make it reachable only inside the VPC
+  # Who may reach the ALB: the security group terraform/aws/session/1-cluster makes, found by name. Its inbound
+  # addresses come from that stack's gitignored terraform.tfvars (site_allowed_cidrs, else api_allowed_cidrs), so
+  # no public IP is in Git. Without this the controller would open ports 80 and 443 to the whole internet.
+  securityGroups:
+    - syncright-alb
+  # With its own security group named above, the controller still has to let the ALB reach the pods.
+  manageBackendSecurityGroupRules: true
   listenerConfigurations:
     - protocolPort: HTTPS:443
       sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06 # TLS 1.2 and 1.3 only

@@ -1,7 +1,13 @@
 # Owner: Pratik Pokhrel
-# Ingress rules only. Nothing may reach a pod unless a rule below allows it.
-# Egress is left open on purpose: the backend must reach Google sign-in and DNS, and a
-# wrong egress rule breaks the app silently. Tightening egress is a separate, later step.
+# Nothing may reach a pod, and no pod may connect anywhere, unless a rule below allows it.
+# Ingress: the rules near the top. Egress (outbound): the rules at the end of the file. A missing
+# egress rule breaks the app quietly (a timeout, not an error), so every outbound need is listed:
+#   - every pod: DNS (CoreDNS in kube-system);
+#   - backend: Mongo, Redis, and HTTPS to the internet (Google sign-in, Cloudinary, Groq);
+#   - dump job (and the restore test, which carries its label): Mongo;
+#   - mongo, redis and frontend: nothing else (mongosh in the mongo pod is configured not to call out;
+#     the frontend only serves files; the browser talks to the backend through the ingress, and the
+#     STUN/TURN servers are reached by browsers, not pods).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -33,8 +39,8 @@ spec:
             matchLabels:
               app.kubernetes.io/name: ingress-nginx
       ports:
-        - { protocol: TCP, port: 80 }
-        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8080 } # frontend (nginx, non-root)
+        - { protocol: TCP, port: 8000 } # backend
 ---
 # Only the backend and the nightly dump job may talk to Mongo.
 apiVersion: networking.k8s.io/v1
@@ -75,3 +81,94 @@ spec:
               app: backend
       ports:
         - { protocol: TCP, port: 6379 }
+---
+# Egress from here on. With this policy a pod can connect only where a rule below allows.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: syncright
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: syncright
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns # CoreDNS carries this label on kubeadm and on EKS
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-egress
+  namespace: syncright
+spec:
+  podSelector:
+    matchLabels:
+      app: backend
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mongo
+      ports:
+        - { protocol: TCP, port: 27017 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - { protocol: TCP, port: 6379 }
+    # Google sign-in, Cloudinary and Groq, all over HTTPS on public addresses. Private ranges are left
+    # out, so this rule cannot reach other pods, the nodes, the VPC or the lab network. Leaving out
+    # 169.254.0.0/16 (link-local) keeps the rule to public addresses; the cloud instance metadata service
+    # (169.254.169.254, HTTP on port 80) is blocked by default-deny regardless.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - { protocol: TCP, port: 443 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dump-egress-to-mongo
+  namespace: syncright
+spec:
+  podSelector:
+    matchLabels:
+      app: mongo-dump
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mongo
+      ports:
+        - { protocol: TCP, port: 27017 }
