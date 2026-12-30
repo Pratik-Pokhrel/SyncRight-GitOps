@@ -1,8 +1,8 @@
 # Replaces the base rule for ingress-nginx, which does not run on EKS. The ALB sends traffic (and its
 # health checks) straight to the pod IPs from its own addresses in the two public subnets of the session
 # VPC (terraform/aws/session/1-cluster). The node and its pods use the first subnet too, so other pods
-# on the node are not blocked by this rule; the ALB's security group decides who reaches the ALB,
-# and by default it lets anyone in on 80 and 443.
+# on the node are not blocked by this rule; the ALB's security group (syncright-alb, see gateway.yaml)
+# decides who reaches the ALB.
 # Enforced by the VPC CNI network policy agent (enableNetworkPolicy in 1-cluster).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -20,8 +20,8 @@ spec:
         - ipBlock: { cidr: 10.20.0.0/24 }
         - ipBlock: { cidr: 10.20.1.0/24 }
       ports:
-        - { protocol: TCP, port: 80 }
-        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8080 } # frontend (nginx, non-root)
+        - { protocol: TCP, port: 8000 } # backend
 ---
 # Lets the admin seed Job (seed-admin.yaml) reach Mongo. The base rule allows only the backend and the dump job,
 # which is not used here.
@@ -41,5 +41,25 @@ spec:
         - podSelector:
             matchLabels:
               app: seed-admin
+      ports:
+        - { protocol: TCP, port: 27017 }
+---
+# The seed Job's own way out to Mongo (the base denies all egress except DNS unless a rule allows it).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-seed-egress-to-mongo
+  namespace: syncright
+spec:
+  podSelector:
+    matchLabels:
+      app: seed-admin
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: mongo
       ports:
         - { protocol: TCP, port: 27017 }

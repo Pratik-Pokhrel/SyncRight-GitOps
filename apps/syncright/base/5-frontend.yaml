@@ -7,7 +7,10 @@ spec:
   selector:
     app: frontend
   ports:
-    - port: 80
+    # The Service port (80) differs from the container port (8080) on purpose. The ALB targets pod IPs and no
+    # egress rule points at this Service, so the VPC CNI rule "service port = container port" does not apply.
+    - port: 80 # what the Ingress and the Gateway's HTTPRoute point at
+      targetPort: 8080 # nginx does not bind 80 (the image listens on 8080 so it works without NET_BIND_SERVICE)
 ---
 
 apiVersion: apps/v1
@@ -28,29 +31,35 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 101 # the nginx user of the nginx-unprivileged base image, as a number for the kubelet
+        runAsGroup: 101
         seccompProfile: { type: RuntimeDefault }
       imagePullSecrets:
         - name: dockerhub
       containers:
         - name: frontend
-          image: pratikpokhrel2/syncright-k8s-client:8c61ce4
-          # nginx:alpine starts its master process as root to bind port 80, create its cache
-          # folders and switch the workers to the nginx user, so it cannot run as non-root yet.
-          # Everything else is dropped. Fully non-root needs an unprivileged nginx image on port
-          # 8080 (an app-repo change).
+          image: pratikpokhrel2/syncright-k8s-client:ca62232
+          # This spec needs a client image built from the nginx-unprivileged Dockerfile (client/Dockerfile in
+          # the app repo): nginx runs as user 101 on port 8080 and writes only its pid and temp files, under
+          # /tmp. Older tags listen on 80 as root and will not start here.
           securityContext:
             allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-              add: ["CHOWN", "NET_BIND_SERVICE", "SETGID", "SETUID"]
+            readOnlyRootFilesystem: true # /tmp below is the only writable place
+            capabilities: { drop: ["ALL"] }
           ports:
-            - containerPort: 80
+            - containerPort: 8080
           resources:
             requests: { cpu: 25m, memory: 32Mi }
             limits: { cpu: 200m, memory: 64Mi }
           readinessProbe:
             httpGet:
               path: /
-              port: 80
+              port: 8080
             timeoutSeconds: 5
-
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }

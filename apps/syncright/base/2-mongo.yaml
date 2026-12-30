@@ -50,6 +50,20 @@ data:
       print("create-app-user: created " + user + "@" + authDb + " with readWrite on " + appDb);
     }
 ---
+# Mongo has no outbound access (7-networkpolicy.yaml), so the mongosh that the probes run must not try
+# to call out: no telemetry and no update check. forceDisableTelemetry works only in this global file.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mongosh-config
+  namespace: syncright
+data:
+  mongosh.conf: |
+    mongosh:
+      enableTelemetry: false
+      forceDisableTelemetry: true
+      updateURL: ""
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -133,10 +147,17 @@ spec:
             - name: init
               mountPath: /docker-entrypoint-initdb.d
               readOnly: true
+            - name: mongosh-config
+              mountPath: /etc/mongosh.conf
+              subPath: mongosh.conf
+              readOnly: true
       volumes:
         - name: init
           configMap:
             name: mongo-init
+        - name: mongosh-config
+          configMap:
+            name: mongosh-config
   volumeClaimTemplates:
     - metadata:
         name: data

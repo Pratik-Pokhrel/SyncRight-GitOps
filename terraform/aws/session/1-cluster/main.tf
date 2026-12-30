@@ -124,3 +124,48 @@ module "eks" {
     }
   }
 }
+
+# The app's load balancer uses this security group instead of the open one the controller would make. The aws
+# overlay's LoadBalancerConfiguration names it (securityGroups: [syncright-alb]) and the controller looks the name
+# up in this VPC, so neither the group's ID nor anyone's IP address is in Git: the addresses come from
+# terraform.tfvars (gitignored). The controller still opens the node's security group to the load balancer
+# (manageBackendSecurityGroupRules in the overlay). Delete the Gateway before destroying this stack, or the group
+# is still in use (see "Teardown order" in ../README.md).
+locals {
+  site_allowed_cidrs = var.site_allowed_cidrs != null ? var.site_allowed_cidrs : var.api_allowed_cidrs
+}
+
+resource "aws_security_group" "alb" {
+  name        = "${var.cluster_name}-alb"
+  description = "Who may reach the app load balancer"
+  vpc_id      = module.vpc.vpc_id
+
+  ingress {
+    description = "HTTP, which only redirects to HTTPS"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = local.site_allowed_cidrs
+  }
+
+  ingress {
+    description = "HTTPS"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = local.site_allowed_cidrs
+  }
+
+  egress {
+    description = "To the app pods, which are the targets (pod IPs inside the VPC)"
+    from_port   = 0
+    to_port     = 65535
+    protocol    = "tcp"
+    cidr_blocks = [module.vpc.vpc_cidr_block]
+  }
+
+  # The controller matches security group names against the Name tag.
+  tags = {
+    Name = "${var.cluster_name}-alb"
+  }
+}
