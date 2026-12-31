@@ -96,9 +96,12 @@ function Invoke-Checked([string]$What, [scriptblock]$Command) {
   if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)." }
 }
 
+# Only the full word yes continues, as at Terraform's prompts. Anything else, y included, stops.
 function Confirm-Continue([string]$Question) {
-  $answer = Read-Host "$Question [y/N]"
-  return ($answer -eq 'y' -or $answer -eq 'Y')
+  $answer = Read-Host "$Question Type yes to continue"
+  if ("$answer".Trim() -eq 'yes') { return $true }
+  Write-Warn "Answer was not yes, so the script stops here."
+  return $false
 }
 
 # Polls $Test every $Seconds until it returns $true or $TimeoutMinutes pass.
@@ -536,7 +539,10 @@ function Stop-Session {
       if ($LASTEXITCODE -ne 0) {
         Write-Warn 'Could not log in to ArgoCD: the VMs are off, ArgoCD is not ready, or the password was wrong.'
         Write-Warn "Only continue if ArgoCD is really down: a running ArgoCD would recreate what is deleted next. Then run later: argocd app delete $AppName --cascade=false --yes"
-        if (-not (Confirm-Continue 'Is ArgoCD down, and should the teardown continue without it?')) { return }
+        if (-not (Confirm-Continue 'Is ArgoCD down, and should the teardown continue without it?')) {
+          Write-Warn 'Stopped. Nothing was deleted. Start ArgoCD (VMs on), then run stop again.'
+          return
+        }
       } else {
         $apps = argocd app list -o name
         if ($LASTEXITCODE -ne 0) { throw 'argocd app list failed, so it is unknown whether ArgoCD still manages the app. Stopping before any delete.' }
@@ -572,7 +578,10 @@ function Stop-Session {
     $zoneId = Get-ZoneId
     $recordsGone = Wait-Until 'ExternalDNS to remove the A and TXT records' 5 20 { -not (Get-RecordNames $zoneId "Type=='A' || Type=='TXT'") }
     if ($recordsGone) { Write-Ok 'DNS records removed' }
-    elseif (-not (Confirm-Continue 'The A/TXT records are still in Route 53 (free, but they point at nothing). Continue?')) { return }
+    elseif (-not (Confirm-Continue 'The A/TXT records are still in Route 53 (free, but they point at nothing). Continue?')) {
+      Write-Warn 'Stopped. The app is deleted but the cluster still bills: run stop again to finish the teardown.'
+      return
+    }
 
     if ($ArgoCD) {
       Write-Step 'Remove the cluster from ArgoCD'
@@ -588,7 +597,10 @@ function Stop-Session {
   terraform "-chdir=$Platform" destroy
   if ($LASTEXITCODE -ne 0) {
     Write-Warn '2-platform destroy failed. It creates nothing in AWS, so 1-cluster can still be destroyed once the steps above are done.'
-    if (-not (Confirm-Continue 'Destroy 1-cluster anyway?')) { return }
+    if (-not (Confirm-Continue 'Destroy 1-cluster anyway?')) {
+      Write-Warn 'Stopped. 1-cluster and 0-network still bill: run stop again to finish the teardown.'
+      return
+    }
   }
 
   Write-Step '1-cluster destroy (expect about 51 to destroy)'
