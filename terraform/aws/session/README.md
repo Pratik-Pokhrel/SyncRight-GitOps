@@ -8,7 +8,7 @@ Elastic IP (about $0.005), the t4g.micro bastion with its public IPv4 address an
 load balancer (a few cents) and a little for the node's disk. The zone, certificate and secret are in the
 [persistent stack](../persistent/README.md) and stay.
 
-**Status (2026-12-30):** three sessions have run the app. On 2026-12-28 the `aws` overlay was applied with
+**Status (2026-12-31):** four sessions have run the app. On 2026-12-28 the `aws` overlay was applied with
 kubectl: the ExternalSecret synced all 14 keys, Mongo's gp3 volume bound, the Gateway got its ALB,
 ExternalDNS published `syncright.pokhrel.me`, and login, rooms and the whiteboard worked for two users. On
 2026-12-29 the laptop ArgoCD deployed the same overlay through the `syncright-aws` Application (`Synced`
@@ -19,10 +19,14 @@ balancer's security group, and in the run on 2026-12-30 it created and destroyed
 carried `syncright-alb`, HTTP redirected to HTTPS, the admin seed created the account, and the teardown left
 nothing behind.
 
-**Since 2026-12-30 (written, not run yet):** the node moved to a private subnet with no public IP. A new
+**Private node, first run on 2026-12-31:** the node moved to a private subnet with no public IP. A new
 `0-network` folder makes the VPC, one NAT gateway for the node's outgoing traffic, and a small bastion
-that is the only SSH way in. The resource counts in the guard script ("about 26" and "about 51") are
-estimates until the first run.
+that is the only SSH way in. The session created and destroyed `0-network`'s 26 resources. The node had no
+public IP and reached the internet through the NAT gateway's address; SSH worked to the bastion with its
+key (passwords refused) and to the node through it; Session Manager reached both; the API accepted one
+/32; `ip` with an unchanged address changed nothing. The app came up through the laptop ArgoCD, outgoing
+rules allowed backend HTTPS and blocked plain HTTP and the frontend, the site timed out from another
+network, and the teardown left nothing behind (2.01 hours).
 
 ## What it creates
 
@@ -113,8 +117,8 @@ stacks.
 - The VPC CNI enforces Kubernetes NetworkPolicies, so the app's default-deny rules apply here too, for
   incoming and outgoing traffic: each pod may connect only to DNS and what it needs (the backend to Mongo,
   Redis and HTTPS on public addresses; the seed Job to Mongo). In the CNI's default mode a new pod is open
-  for the few seconds until its policies attach. The outgoing rules were written on 2026-12-29 and are
-  not checked on EKS yet.
+  for the few seconds until its policies attach. The outgoing rules were written on 2026-12-29 and
+  passed on EKS on 2026-12-31.
 - The kubeconfig context is named `syncright-eks`, so commands can name the cluster explicitly and never
   reach the laptop cluster by mistake.
 - Registering the cluster with ArgoCD creates an `argocd-manager` service account with cluster-admin
