@@ -1,8 +1,9 @@
 # Replaces the base rule for ingress-nginx, which does not run on EKS. The ALB sends traffic (and its
 # health checks) straight to the pod IPs from its own addresses in the two public subnets of the session
-# VPC (terraform/aws/session/1-cluster). The node and its pods use the first subnet too, so other pods
-# on the node are not blocked by this rule; the ALB's security group (syncright-alb, see gateway.yaml)
-# decides who reaches the ALB.
+# VPC (terraform/aws/session/0-network). The node and its pods live in a private subnet, so other pods
+# do not match this rule. The NAT gateway and the bastion also sit in the public subnets, but the NAT
+# gateway starts no connections into the VPC and the bastion's security group lets it out only on SSH
+# and HTTPS. The ALB's security group (syncright-alb, see gateway.yaml) decides who reaches the ALB.
 # Enforced by the VPC CNI network policy agent (enableNetworkPolicy in 1-cluster).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

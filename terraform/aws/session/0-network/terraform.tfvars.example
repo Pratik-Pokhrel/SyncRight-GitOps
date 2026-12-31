@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (gitignored). Same account and profile as 1-cluster.
+account_id  = "123456789012"
+aws_profile = "syncright-tf"
+
+# Your IP is not set here: the guard passes it, and ../access.tfvars is the fallback.
+
+# Defaults are already right for this project:
+# cluster_name            = "syncright"
+# bastion_instance_type   = "t4g.micro"
+# bastion_public_key_path = "~/.ssh/syncright-bastion.pub"
+# node_public_key_path    = "~/.ssh/syncright-node.pub"

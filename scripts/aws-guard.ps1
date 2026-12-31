@@ -1,23 +1,32 @@
 # Owner: Pratik Pokhrel
 # Date Created: 2026/12/29
-# Last Date Modified: 2026/12/30
-# Description: runs an AWS work session for Sync-Right (start, stop, leftover check, hours log)
+# Last Date Modified: 2026/12/31
+# Description: runs an AWS work session for Sync-Right (start, stop, ip, leftover check, hours log)
 
 <#
 .SYNOPSIS
   Runs an AWS work session for Sync-Right on EKS.
 
 .DESCRIPTION
-  start  Checks the AWS account and that the caller's public IP is in api_allowed_cidrs (stops if
-         not), warns if site_allowed_cidrs is set and does not list it, applies 1-cluster and
-         2-platform (Terraform shows each plan and asks before applying), writes the syncright-eks
-         kubeconfig context, checks the cluster, deploys the app (through the laptop ArgoCD with
-         -ArgoCD, otherwise with kubectl), waits for the load balancer and DNS record, then for the
-         admin seed Job.
-  stop   Lets ArgoCD go of the app (-ArgoCD), deletes the Gateway, the GatewayClass and the namespace
-         in that order, waits until the EBS volume and the DNS records are gone, removes the cluster
-         from ArgoCD (-ArgoCD), destroys 2-platform then 1-cluster (Terraform asks before each),
-         removes the kubeconfig context and runs the leftover check.
+  start  Checks the AWS account, the SSH keys and that no IP list is left in 1-cluster's tfvars,
+         detects the caller's public IPv4 (two lookups must agree; if not, it offers the addresses
+         in terraform\aws\session\access.tfvars or stops), applies 0-network, checks that the NAT
+         gateway is available and that both private subnets route through it, then applies
+         1-cluster and 2-platform (Terraform shows each plan and asks before applying). The IP goes
+         to Terraform with -var and is never written to a file by this script. Then it writes the
+         syncright-eks kubeconfig context, checks the cluster, deploys the app (through the laptop
+         ArgoCD with -ArgoCD, otherwise with kubectl), waits for the load balancer and DNS record,
+         writes the session SSH config (bastion and node) and waits for the admin seed Job.
+  stop   First checks that the caller's IP is still allowed (the teardown needs the cluster API)
+         and stops before deleting anything if it is not. Then lets ArgoCD go of the app
+         (-ArgoCD), deletes the Gateway, the GatewayClass and the namespace in that order, waits
+         until the EBS volume and the DNS records are gone, removes the cluster from ArgoCD
+         (-ArgoCD), destroys 2-platform, 1-cluster, then 0-network (Terraform asks before each;
+         0-network only once 1-cluster's state is empty), removes the kubeconfig context and the
+         session SSH files, and runs the leftover check.
+  ip     After the caller's IP changed mid-session: detects it again and re-applies 0-network and
+         1-cluster, which update the bastion, API and site address lists, then writes the session
+         SSH config again. Only for a session that start created.
   check  Runs the leftover check only.
   hours  Totals the logged session hours and a rough cost.
 
@@ -29,11 +38,13 @@
   .\scripts\aws-guard.ps1 start -ArgoCD
 .EXAMPLE
   .\scripts\aws-guard.ps1 stop -ArgoCD
+.EXAMPLE
+  .\scripts\aws-guard.ps1 ip
 #>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('start', 'stop', 'check', 'hours')]
+  [ValidateSet('start', 'stop', 'ip', 'check', 'hours')]
   [string]$Action,
 
   # Deploy and remove the app through the laptop ArgoCD (the VMs must be running).
@@ -53,12 +64,27 @@ $Context     = 'syncright-eks'
 $Zone        = 'syncright.pokhrel.me'
 $AppName     = 'syncright-aws'
 $Namespace   = 'syncright'
-$HourlyCost  = 0.25            # rough USD per session hour, load balancer included
+$HourlyCost  = 0.34            # rough USD per session hour: cluster, node, NAT gateway and its IP, bastion, load balancer
 
-$RepoRoot = Split-Path -Parent $PSScriptRoot
-$Cluster1 = Join-Path $RepoRoot 'terraform\aws\session\1-cluster'
-$Platform = Join-Path $RepoRoot 'terraform\aws\session\2-platform'
-$LogFile  = Join-Path $RepoRoot 'logs\aws-sessions.log'
+$RepoRoot   = Split-Path -Parent $PSScriptRoot
+$Network    = Join-Path $RepoRoot 'terraform\aws\session\0-network'
+$Cluster1   = Join-Path $RepoRoot 'terraform\aws\session\1-cluster'
+$Platform   = Join-Path $RepoRoot 'terraform\aws\session\2-platform'
+$AccessFile = Join-Path $RepoRoot 'terraform\aws\session\access.tfvars'  # gitignored; the IP fallback
+$LogFile    = Join-Path $RepoRoot 'logs\aws-sessions.log'
+
+# SSH: the keys are made once with ssh-keygen and never leave this PC. The session files hold this
+# session's addresses only, sit outside the repo and are deleted by stop.
+$SshDir         = Join-Path $HOME '.ssh'
+$BastionKeyName = "$ClusterName-bastion"
+$NodeKeyName    = "$ClusterName-node"
+$SshConfig      = Join-Path $SshDir "$ClusterName-session"
+$KnownHostsName = "$ClusterName-session-known_hosts"
+$KnownHosts     = Join-Path $SshDir $KnownHostsName
+
+# Arguments that give Terraform the allowed addresses (0-network and 1-cluster only). Set by Set-TfVarArgs.
+$script:DetectedIp = $null
+$script:TfVarArgs  = @()
 
 function Write-Step([string]$Text) { Write-Host "`n== $Text" -ForegroundColor Cyan }
 function Write-Ok([string]$Text)   { Write-Host " [OK] $Text" -ForegroundColor Green }
@@ -123,31 +149,133 @@ function Test-ContextExists {
   return (@($contexts) -contains $Context)
 }
 
+# Settings from a tfvars file with comments removed, so a commented-out entry does not count.
+function Get-TfvarsSettings([string]$Path) {
+  if (-not (Test-Path $Path)) { return '' }
+  return ((Get-Content $Path -Raw) -replace '(?s)/\*.*?\*/', '' -replace '(?m)(#|//).*$', '')
+}
+
+# True for a public IPv4 address: not private, CGNAT, loopback, link-local, documentation or reserved.
+function Test-PublicIPv4([string]$Ip) {
+  if ($Ip -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\z') { return $false }
+  $octets = @([long]$Matches[1], [long]$Matches[2], [long]$Matches[3], [long]$Matches[4])
+  if (@($octets | Where-Object { $_ -gt 255 }).Count) { return $false }
+  $number = $octets[0] * 16777216 + $octets[1] * 65536 + $octets[2] * 256 + $octets[3]
+  $blocked = '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
+    '192.0.0.0/24', '192.0.2.0/24', '192.168.0.0/16', '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24',
+    '224.0.0.0/3'
+  foreach ($cidr in $blocked) {
+    $base, $bits = $cidr -split '/'
+    $b = [long[]]($base -split '\.')
+    $start = $b[0] * 16777216 + $b[1] * 65536 + $b[2] * 256 + $b[3]
+    if ($number -ge $start -and $number -lt $start + [math]::Pow(2, 32 - [int]$bits)) { return $false }
+  }
+  return $true
+}
+
+# The caller's public IPv4, or $null when a lookup fails, the two disagree (CGNAT pools or a proxy can
+# do that) or the answer is not a public IPv4. Never printed.
+function Get-PublicIp {
+  $answers = @()
+  foreach ($uri in 'https://checkip.amazonaws.com', 'https://api.ipify.org') {
+    try { $answers += "$(Invoke-RestMethod -Uri $uri -TimeoutSec 10)".Trim() } catch { return $null }
+  }
+  if ($answers[0] -ne $answers[1]) { return $null }
+  if (-not (Test-PublicIPv4 $answers[0])) { return $null }
+  return $answers[0]
+}
+
+# The arguments that hand Terraform the allowed addresses: the detected IP (-var, never a file) and the
+# gitignored access.tfvars if it exists. Only 0-network and 1-cluster declare these variables.
+function Set-TfVarArgs {
+  $script:TfVarArgs = @()
+  if ($script:DetectedIp) { $script:TfVarArgs += "-var=detected_ip=$($script:DetectedIp)" }
+  if (Test-Path $AccessFile) { $script:TfVarArgs += "-var-file=$AccessFile" }
+}
+
 function Assert-AccountAndIp {
-  Write-Step 'Account and IP'
-  $tfvarsPath = Join-Path $Cluster1 'terraform.tfvars'
-  if (-not (Test-Path $tfvarsPath)) { throw "Missing $tfvarsPath (copy it from terraform.tfvars.example)." }
-  $tfvars = Get-Content $tfvarsPath -Raw
-  if ($tfvars -notmatch 'account_id\s*=\s*"(\d{12})"') { throw 'No account_id found in 1-cluster terraform.tfvars.' }
+  Write-Step 'Account, keys and IP'
+  foreach ($dir in $Network, $Cluster1, $Platform) {
+    if (-not (Test-Path (Join-Path $dir 'terraform.tfvars'))) { throw "Missing $(Join-Path $dir 'terraform.tfvars') (copy it from terraform.tfvars.example)." }
+    # Checked before anything is applied, so a folder that was never initialised cannot stop a session halfway.
+    if (-not (Test-Path (Join-Path $dir '.terraform'))) { throw "$(Split-Path -Leaf $dir) is not initialised: run terraform -chdir=`"$dir`" init once." }
+  }
+  $cluster1Settings = Get-TfvarsSettings (Join-Path $Cluster1 'terraform.tfvars')
+  if ($cluster1Settings -notmatch 'account_id\s*=\s*"(\d{12})"') { throw 'No account_id found in 1-cluster terraform.tfvars.' }
   $wanted = $Matches[1]
+  if ((Get-TfvarsSettings (Join-Path $Network 'terraform.tfvars')) -notmatch "account_id\s*=\s*`"$wanted`"") {
+    throw 'The account_id in 0-network terraform.tfvars is missing or not the one in 1-cluster. Stopping.'
+  }
   $actual = aws sts get-caller-identity --profile $TfProfile --region $Region --query Account --output text
   if ($LASTEXITCODE -ne 0) { throw 'Not signed in. Run: aws login --profile syncright' }
   if ("$actual".Trim() -ne $wanted) { throw 'The signed-in account is not the account_id in terraform.tfvars. Stopping.' }
   Write-Ok 'signed-in account matches terraform.tfvars'
-  $ip = (Invoke-RestMethod -Uri 'https://checkip.amazonaws.com').Trim()
-  # Drop comments first, so a commented-out entry does not count.
-  $settings = $tfvars -replace '(?s)/\*.*?\*/', '' -replace '(?m)(#|//).*$', ''
-  $mine = [regex]::Escape("`"$ip/32`"")
-  $apiList = [regex]::Match($settings, '(?sm)^\s*api_allowed_cidrs\s*=\s*\[(.*?)\]')
-  if (-not $apiList.Success -or $apiList.Groups[1].Value -notmatch $mine) {
-    throw 'Your public IP is not in api_allowed_cidrs. Update it in terraform\aws\session\1-cluster\terraform.tfvars, then run start again.'
+
+  # Only checks that the files exist; never reads a private key.
+  foreach ($key in $BastionKeyName, $NodeKeyName) {
+    $path = Join-Path $SshDir $key
+    if (-not (Test-Path $path) -or -not (Test-Path "$path.pub")) {
+      throw "SSH key $path (and .pub) not found. Make it once with: ssh-keygen -t ed25519 -f `"$path`""
+    }
   }
-  Write-Ok 'your public IP is in api_allowed_cidrs'
-  # Unset means the site uses the api list, which was just checked.
-  $siteList = [regex]::Match($settings, '(?sm)^\s*site_allowed_cidrs\s*=\s*\[(.*?)\]')
-  if ($siteList.Success -and $siteList.Groups[1].Value -notmatch $mine -and $siteList.Groups[1].Value -notmatch [regex]::Escape('"0.0.0.0/0"')) {
-    Write-Warn 'Your public IP is not listed as a /32 in site_allowed_cidrs. Unless a wider range there covers it, the site will not open from here.'
+  Write-Ok 'SSH keys found (only their public halves go to AWS)'
+
+  # One place for the IP lists, so a stale address cannot hide in 1-cluster's tfvars.
+  if ($cluster1Settings -match '(?m)^\s*(api|site)_allowed_cidrs\s*=') {
+    throw 'api_allowed_cidrs or site_allowed_cidrs is still in 1-cluster\terraform.tfvars. Move it to terraform\aws\session\access.tfvars (see access.tfvars.example), then run again.'
   }
+
+  $access = Get-TfvarsSettings $AccessFile
+  $script:DetectedIp = Get-PublicIp
+  if ($script:DetectedIp) {
+    Write-Ok 'public IP detected (two lookups agree); it goes to Terraform with -var and is not saved'
+    $siteList = [regex]::Match($access, '(?sm)^\s*site_allowed_cidrs\s*=\s*\[(.*?)\]')
+    $mine = [regex]::Escape("`"$($script:DetectedIp)/32`"")
+    if ($siteList.Success -and $siteList.Groups[1].Value -notmatch $mine -and $siteList.Groups[1].Value -notmatch [regex]::Escape('"0.0.0.0/0"')) {
+      Write-Warn 'site_allowed_cidrs in access.tfvars does not list your IP as a /32. Unless a wider range there covers it, the site will not open from here.'
+    }
+  } else {
+    Write-Warn 'Could not detect your public IP: a lookup failed, the two lookups disagreed, or the answer was not a public IPv4.'
+    $apiList = [regex]::Match($access, '(?sm)^\s*api_allowed_cidrs\s*=\s*\[(.*?)\]')
+    if (-not $apiList.Success -or $apiList.Groups[1].Value -notmatch '/32') {
+      throw 'Put your public IP as x.x.x.x/32 in api_allowed_cidrs in terraform\aws\session\access.tfvars (see access.tfvars.example; https://checkip.amazonaws.com shows it), then run again.'
+    }
+    if (-not (Confirm-Continue 'Use only the addresses in access.tfvars? Say yes only if your current IP is in it')) { throw 'Stopped. Update access.tfvars, then run again.' }
+  }
+  Set-TfVarArgs
+}
+
+# True if the Terraform folder's state holds any resource.
+function Test-StateHasResources([string]$Dir) {
+  if (-not (Test-Path (Join-Path $Dir 'terraform.tfstate'))) { return $false }
+  $list = terraform "-chdir=$Dir" state list
+  if ($LASTEXITCODE -ne 0) { throw "terraform state list failed in $Dir." }
+  return [bool]"$list".Trim()
+}
+
+# The node pulls its images through the NAT gateway, and a node that boots without that route never
+# joins (EKS gives up after about 20 minutes). So check it before paying for the cluster.
+function Test-Network {
+  Write-Step 'Network checks (before the cluster is created)'
+  $vpcId = terraform "-chdir=$Network" output -raw vpc_id
+  if ($LASTEXITCODE -ne 0) { throw 'No vpc_id output in 0-network.' }
+  $natId = terraform "-chdir=$Network" output -raw nat_gateway_id
+  if ($LASTEXITCODE -ne 0) { throw 'No nat_gateway_id output in 0-network.' }
+  $natReady = Wait-Until 'the NAT gateway to be available' 5 15 {
+    $state = aws ec2 describe-nat-gateways --nat-gateway-ids $natId --query 'NatGateways[0].State' --output text --profile $AwsProfile --region $Region
+    "$state".Trim() -eq 'available'
+  }
+  if (-not $natReady) { throw 'The NAT gateway is not available after 5 minutes. Not creating the cluster, whose node could not join. Run stop to remove 0-network.' }
+  Write-Ok 'NAT gateway available'
+  $private = aws ec2 describe-subnets --profile $AwsProfile --region $Region --filters "Name=vpc-id,Values=$vpcId" 'Name=tag:kubernetes.io/role/internal-elb,Values=1' --query 'Subnets[].SubnetId' --output text
+  if ($LASTEXITCODE -ne 0) { throw 'aws ec2 describe-subnets failed.' }
+  $routed = aws ec2 describe-route-tables --profile $AwsProfile --region $Region --filters "Name=vpc-id,Values=$vpcId" "Name=route.nat-gateway-id,Values=$natId" --query 'RouteTables[].Associations[].SubnetId' --output text
+  if ($LASTEXITCODE -ne 0) { throw 'aws ec2 describe-route-tables failed.' }
+  $privateIds = @("$private".Trim() -split '\s+' | Where-Object { $_ })
+  $routedIds = @("$routed".Trim() -split '\s+' | Where-Object { $_ })
+  $missing = @($privateIds | Where-Object { $routedIds -notcontains $_ })
+  if ($privateIds.Count -lt 2 -or $missing.Count) { throw 'Not every private subnet routes through the NAT gateway. Not creating the cluster. Run stop to remove 0-network.' }
+  Write-Ok 'both private subnets route to the internet through it'
 }
 
 function Test-ClusterHealthy {
@@ -249,16 +377,132 @@ function Test-Seed {
   else { Write-Warn "The seed Job did not finish in 15 minutes: $logs" }
 }
 
+# The session SSH config: "ssh -F <it> node" jumps through the bastion with each host's own key (ssh -J
+# with two keys is unreliable on Windows). The host keys go to a session-only known_hosts file, because
+# every session brings new hosts on addresses AWS hands out again.
+function Write-SshConfig {
+  Write-Step 'SSH through the bastion'
+  $bastionIp = terraform "-chdir=$Network" output -raw bastion_public_ip
+  $bastionCode = $LASTEXITCODE
+  $bastionId = terraform "-chdir=$Network" output -raw bastion_instance_id
+  $bastionIdCode = $LASTEXITCODE
+  $nodeIp = kubectl --context $Context get nodes -o "jsonpath={.items[0].status.addresses[?(@.type=='InternalIP')].address}"
+  if ($bastionCode -ne 0 -or $bastionIdCode -ne 0 -or $LASTEXITCODE -ne 0 -or -not "$bastionIp".Trim() -or -not "$nodeIp".Trim()) {
+    Write-Warn 'Could not read the bastion or node address, so no session SSH config was written.'
+    return
+  }
+  if (-not (Test-Path $SshDir)) { New-Item -ItemType Directory -Path $SshDir | Out-Null }
+  if (Test-Path $KnownHosts) { Remove-Item $KnownHosts }
+  $lines = @(
+    '# Written by scripts/aws-guard.ps1 start and deleted by stop. New addresses every session.'
+    'Host bastion'
+    "  HostName $("$bastionIp".Trim())"
+    '  User ec2-user'
+    "  IdentityFile ~/.ssh/$BastionKeyName"
+    '  IdentitiesOnly yes'
+    "  UserKnownHostsFile ~/.ssh/$KnownHostsName"
+    '  StrictHostKeyChecking accept-new'
+    ''
+    'Host node'
+    "  HostName $("$nodeIp".Trim())"
+    '  User ec2-user'
+    "  IdentityFile ~/.ssh/$NodeKeyName"
+    '  IdentitiesOnly yes'
+    "  UserKnownHostsFile ~/.ssh/$KnownHostsName"
+    '  StrictHostKeyChecking accept-new'
+    '  ProxyJump bastion'
+  )
+  Set-Content -Path $SshConfig -Value $lines -Encoding ascii
+  Write-Ok "session SSH config written to $SshConfig"
+  Write-Host "    Node:    ssh -F `"$SshConfig`" node"
+  Write-Host "    Bastion: ssh -F `"$SshConfig`" bastion"
+  Write-Host "    If SSH fails (key or IP): aws ssm start-session --target $("$bastionId".Trim()) --profile $AwsProfile --region $Region"
+  Write-Host '    The node address changes if the node is replaced; start or ip writes it again.'
+}
+
+function Remove-SshConfig {
+  foreach ($file in $SshConfig, $KnownHosts) { if (Test-Path $file) { Remove-Item $file } }
+  Write-Ok 'session SSH config and known_hosts removed'
+}
+
+# After the caller's IP changed mid-session: the bastion, API and site lists get the new address.
+function Update-Ip {
+  Assert-AccountAndIp
+  $tfArgs = $script:TfVarArgs
+  # Without a running session these applies would create billed resources, with no checks and no log entry.
+  if (-not (Test-StateHasResources $Network) -or -not (Test-StateHasResources $Cluster1)) {
+    throw 'No running session: ip only updates a session that start created. Run start.'
+  }
+  # The state can outlive the cluster (a failed start or destroy), and the apply would then build a new one.
+  if (-not (Test-ClusterExists)) {
+    throw 'The EKS cluster does not exist, so there is nothing to update and ip would create it. Run stop to clean up, then start.'
+  }
+  Write-Step '0-network: new allowed address for the bastion (expect only the bastion security group to change)'
+  Invoke-Checked '0-network apply' { terraform "-chdir=$Network" apply @tfArgs }
+  Write-Step '1-cluster: new allowed address for the API and the site (expect only the endpoint and syncright-alb to change)'
+  Write-Warn 'If this plan also replaces the node or updates add-ons (newer versions came out), the app restarts. Answer no if that is not wanted now.'
+  Invoke-Checked '1-cluster apply' { terraform "-chdir=$Cluster1" apply @tfArgs }
+  Write-Ok 'allowed addresses updated'
+  # The apply may have replaced the node or the bastion, so their addresses can be new.
+  Write-SshConfig
+}
+
+# The teardown deletes through the cluster API, which answers only the allowed addresses. Checked before
+# anything is deleted, so a changed IP cannot leave a half-finished teardown.
+function Assert-IpStillAllowed {
+  Write-Step 'Your IP (checked before anything is deleted)'
+  $script:DetectedIp = Get-PublicIp
+  Set-TfVarArgs
+  # Asks the AWS API, which the allowed addresses do not limit. State can be left over after the cluster is
+  # gone, and telling the user to run ip then would be wrong.
+  if (-not (Test-ClusterExists)) {
+    Write-Ok 'no EKS cluster, so the teardown does not need the cluster API'
+    return
+  }
+  # All outputs at once: an empty state gives {} instead of an error.
+  $json = terraform "-chdir=$Cluster1" output -json
+  if ($LASTEXITCODE -ne 0) { throw 'terraform output failed in 1-cluster.' }
+  $outputs = ($json | Out-String) | ConvertFrom-Json
+  if (-not $outputs.api_allowed_cidrs) {
+    if (-not (Test-StateHasResources $Cluster1)) {
+      Write-Ok 'no cluster in 1-cluster state, so the teardown does not need the cluster API'
+      return
+    }
+    # A half-finished destroy can drop the output while resources, the cluster among them, remain.
+    Write-Warn '1-cluster still has resources but no api_allowed_cidrs output, so your IP cannot be compared.'
+    if (-not (Confirm-Continue 'Is your IP still the one the session started with?')) {
+      throw 'Stopped before deleting anything. If your IP changed: run .\scripts\aws-guard.ps1 ip, then stop again.'
+    }
+    return
+  }
+  $allowed = @($outputs.api_allowed_cidrs.value)
+  if (-not $script:DetectedIp) {
+    Write-Warn 'Could not detect your public IP.'
+    if (-not (Confirm-Continue 'Is your IP still the one the session started with?')) {
+      throw 'Stopped before deleting anything. If your IP changed: put it in access.tfvars if detection keeps failing, run .\scripts\aws-guard.ps1 ip, then stop again.'
+    }
+    return
+  }
+  if ($allowed -contains "$($script:DetectedIp)/32") { Write-Ok 'your public IP is still allowed' }
+  else { throw 'Your public IP changed since start, so the cluster API would refuse the teardown. Nothing was deleted. Run .\scripts\aws-guard.ps1 ip, then stop again.' }
+}
+
 function Start-Session {
   Assert-AccountAndIp
-  if (Get-OpenSessionStart) { Write-Warn 'The log has a start with no stop. If a cluster is still running, run stop first.' }
+  $tfArgs = $script:TfVarArgs
+  $openStart = Get-OpenSessionStart
+  if ($openStart) { Write-Warn 'The log has a start with no stop. If a session is still running, run stop first.' }
 
-  Write-Step '1-cluster (billing starts; expect "59 to add" and nothing to change or destroy)'
+  Write-Step '0-network (billing starts: NAT gateway and bastion; expect about 26 to add, nothing to change or destroy)'
   $startTime = Get-Date
-  terraform "-chdir=$Cluster1" apply
+  terraform "-chdir=$Network" apply @tfArgs
   $code = $LASTEXITCODE
-  if (Test-ClusterExists) { Write-Log 'start' $startTime }
-  if ($code -ne 0) { throw '1-cluster apply did not finish. If anything was created, run: .\scripts\aws-guard.ps1 stop' }
+  if (-not $openStart -and (Test-StateHasResources $Network)) { Write-Log 'start' $startTime }
+  if ($code -ne 0) { throw '0-network apply did not finish. If anything was created, run: .\scripts\aws-guard.ps1 stop' }
+  Test-Network
+
+  Write-Step '1-cluster (expect about 51 to add and nothing to change or destroy)'
+  Invoke-Checked '1-cluster apply (run start again, or stop to remove everything)' { terraform "-chdir=$Cluster1" apply @tfArgs }
 
   Write-Step '2-platform (expect "15 to add")'
   Invoke-Checked '2-platform apply (safe to run start again, or apply 2-platform by hand)' { terraform "-chdir=$Platform" apply }
@@ -267,6 +511,7 @@ function Start-Session {
   Test-ClusterHealthy
   if ($ArgoCD) { Deploy-WithArgoCD } else { Deploy-WithKubectl }
   Wait-ForSite
+  Write-SshConfig
   Test-Seed
 
   Write-Step 'Session running'
@@ -275,6 +520,8 @@ function Start-Session {
 }
 
 function Stop-Session {
+  Assert-IpStillAllowed
+  $tfArgs = $script:TfVarArgs
   $clusterUp = Test-ClusterExists
   if ($clusterUp) {
     if (-not (Test-ContextExists)) {
@@ -344,10 +591,17 @@ function Stop-Session {
     if (-not (Confirm-Continue 'Destroy 1-cluster anyway?')) { return }
   }
 
-  Write-Step '1-cluster destroy (expect "59 to destroy")'
-  Invoke-Checked '1-cluster destroy' { terraform "-chdir=$Cluster1" destroy }
+  Write-Step '1-cluster destroy (expect about 51 to destroy)'
+  Invoke-Checked '1-cluster destroy' { terraform "-chdir=$Cluster1" destroy @tfArgs }
 
   if (Test-ContextExists) { Invoke-Checked 'delete-context' { kubectl config delete-context $Context } }
+
+  # 0-network goes last: the cluster's network interfaces sit in its subnets, and without the NAT gateway
+  # a still-running node would lose its way out.
+  if (Test-StateHasResources $Cluster1) { throw '1-cluster still has resources in its state, so 0-network is not destroyed. Run stop again.' }
+  Write-Step '0-network destroy (expect about 26 to destroy)'
+  Invoke-Checked '0-network destroy' { terraform "-chdir=$Network" destroy @tfArgs }
+  Remove-SshConfig
 
   $open = Get-OpenSessionStart
   $stopTime = Get-Date
@@ -370,6 +624,7 @@ function Test-Leftovers {
     'Elastic IPs'         = { aws ec2 describe-addresses --profile $AwsProfile --region $Region --query 'Addresses[].PublicIp' --output text }
     'NAT gateways'        = { aws ec2 describe-nat-gateways --profile $AwsProfile --region $Region --filter Name=state,Values=pending,available --query 'NatGateways[].NatGatewayId' --output text }
     'session VPCs'        = { aws ec2 describe-vpcs --profile $AwsProfile --region $Region --filters Name=tag:Stack,Values=session --query 'Vpcs[].VpcId' --output text }
+    'session key pairs'   = { aws ec2 describe-key-pairs --profile $AwsProfile --region $Region --filters "Name=key-name,Values=$ClusterName-*" --query 'KeyPairs[].KeyName' --output text }
   }
   $clean = $true
   foreach ($name in $checks.Keys) {
@@ -404,6 +659,7 @@ try {
   switch ($Action) {
     'start' { Start-Session }
     'stop'  { Stop-Session }
+    'ip'    { Update-Ip }
     'check' { if (-not (Test-Leftovers)) { exit 1 } }
     'hours' { Show-Hours }
   }

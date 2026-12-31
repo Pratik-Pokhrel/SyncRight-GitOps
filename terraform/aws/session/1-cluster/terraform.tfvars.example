@@ -1,8 +1,9 @@
 # Copy to terraform.tfvars (gitignored). Same account and profile as the persistent stack.
-account_id        = "123456789012"
-aws_profile       = "syncright-tf"
-api_allowed_cidrs = ["203.0.113.10/32"] # your public IP as /32
-# site_allowed_cidrs = ["203.0.113.10/32"] # who may open the app; unset = same as api_allowed_cidrs
+account_id  = "123456789012"
+aws_profile = "syncright-tf"
+
+# Your IP is not set here: the guard passes it, and ../access.tfvars (api_allowed_cidrs, site_allowed_cidrs)
+# is the fallback. The guard stops if either list is still in this file.
 
 # Defaults are already right for this project:
 # cluster_name       = "syncright"
