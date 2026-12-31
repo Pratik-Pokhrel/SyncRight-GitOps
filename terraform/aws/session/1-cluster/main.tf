@@ -1,40 +1,49 @@
 # Module versions are exact because the comments in this file were checked against those tags;
 # raise them on purpose and re-check.
 
-data "aws_availability_zones" "available" {
-  state = "available"
-
-  # Standard zones only, never a Local Zone.
-  filter {
-    name   = "opt-in-status"
-    values = ["opt-in-not-required"]
+# The network and the bastion come from ../0-network, applied first. Looking them up here stops the plan before
+# anything changes if 0-network is missing. The lookups do not check the NAT gateway's route: the guard does
+# (Test-Network) before applying this folder, because the node pulls its images through it, and a node that
+# boots without it never joins.
+data "aws_vpc" "session" {
+  tags = {
+    Name = var.cluster_name
   }
+}
+
+data "aws_subnets" "private" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.session.id]
+  }
+
+  tags = {
+    "kubernetes.io/role/internal-elb" = "1"
+  }
+}
+
+# One zone only for the node: the EBS volumes for Mongo are zonal, so a replacement node must come up in the
+# same zone. 0-network tags this subnet; it is in the NAT gateway's zone.
+data "aws_subnet" "node" {
+  vpc_id = data.aws_vpc.session.id
+
+  tags = {
+    "syncright/node-subnet" = "true"
+  }
+}
+
+data "aws_security_group" "bastion" {
+  vpc_id = data.aws_vpc.session.id
+  name   = "${var.cluster_name}-bastion"
+}
+
+data "aws_key_pair" "node" {
+  key_name = "${var.cluster_name}-node"
 }
 
 locals {
-  # EKS needs subnets in at least two zones.
-  azs = slice(data.aws_availability_zones.available.names, 0, 2)
-}
-
-# Public subnets only, so there is no NAT gateway (it bills by the hour). The node gets a public IPv4
-# address so it can pull images; its security group still accepts nothing from the internet.
-module "vpc" {
-  source  = "terraform-aws-modules/vpc/aws"
-  version = "6.9.0"
-
-  name = var.cluster_name
-  cidr = "10.20.0.0/16"
-  azs  = local.azs
-
-  public_subnets     = ["10.20.0.0/24", "10.20.1.0/24"]
-  enable_nat_gateway = false
-
-  map_public_ip_on_launch = true
-
-  # The load balancer controller puts internet-facing load balancers into subnets with this tag.
-  public_subnet_tags = {
-    "kubernetes.io/role/elb" = 1
-  }
+  # The guard's detected IP plus any extra addresses from ../access.tfvars.
+  api_allowed_cidrs = distinct(concat(var.detected_ip == null ? [] : ["${var.detected_ip}/32"], var.api_allowed_cidrs))
 }
 
 module "eks" {
@@ -49,13 +58,14 @@ module "eks" {
     support_type = "STANDARD"
   }
 
-  vpc_id     = module.vpc.vpc_id
-  subnet_ids = module.vpc.public_subnets
+  # The control plane's network interfaces go into the private subnets (both zones; EKS needs two).
+  vpc_id     = data.aws_vpc.session.id
+  subnet_ids = sort(data.aws_subnets.private.ids)
 
-  # From the internet the API answers only api_allowed_cidrs. The node reaches it privately inside the VPC.
+  # From the internet the API answers only the allowed addresses. The node reaches it privately inside the VPC.
   endpoint_public_access       = true
   endpoint_private_access      = true
-  endpoint_public_access_cidrs = var.api_allowed_cidrs
+  endpoint_public_access_cidrs = local.api_allowed_cidrs
 
   # Access entries only, no aws-auth ConfigMap. The identity running terraform becomes cluster admin.
   authentication_mode                      = "API"
@@ -110,35 +120,54 @@ module "eks" {
       instance_types = [var.node_instance_type]
       capacity_type  = "ON_DEMAND"
 
-      # One zone only: the EBS volumes for Mongo are zonal, so a replacement node must come up in
-      # the same zone. The control plane still uses both subnets.
-      subnet_ids = [module.vpc.public_subnets[0]]
+      # Private subnet, no public IP: the node reaches the internet through the NAT gateway and cannot be
+      # reached from it.
+      subnet_ids = [data.aws_subnet.node.id]
 
       min_size     = 1
       max_size     = 1
       desired_size = 1
 
-      # The module's defaults are kept on purpose: IMDSv2 only with a hop limit of 1, so pods on the pod
-      # network cannot borrow the node's IAM role (host-network pods such as kube-proxy and the VPC CNI
-      # still can); no SSH key; detailed monitoring off (it bills per instance).
+      # SSH only from the bastion. The key is set in the module's launch template (key_name), not with
+      # remote_access, which opens port 22 to 0.0.0.0/0 when no source security group is given. The rule
+      # names the bastion's security group, never an address range.
+      key_name = data.aws_key_pair.node.key_name
+      security_group_ingress_rules = {
+        ssh_from_bastion = {
+          description                  = "SSH from the bastion only"
+          from_port                    = 22
+          to_port                      = 22
+          ip_protocol                  = "tcp"
+          referenced_security_group_id = data.aws_security_group.bastion.id
+        }
+      }
+
+      # Session Manager, the way in when the key or the bastion fails.
+      iam_role_additional_policies = {
+        ssm = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      }
+
+      # The module's other defaults are kept on purpose: IMDSv2 only with a hop limit of 1, so pods on the
+      # pod network cannot borrow the node's IAM role (host-network pods such as kube-proxy and the VPC CNI
+      # still can); detailed monitoring off (it bills per instance).
     }
   }
 }
 
 # The app's load balancer uses this security group instead of the open one the controller would make. The aws
 # overlay's LoadBalancerConfiguration names it (securityGroups: [syncright-alb]) and the controller looks the name
-# up in this VPC, so neither the group's ID nor anyone's IP address is in Git: the addresses come from
-# terraform.tfvars (gitignored). The controller still opens the node's security group to the load balancer
-# (manageBackendSecurityGroupRules in the overlay). Delete the Gateway before destroying this stack, or the group
-# is still in use (see "Teardown order" in ../README.md).
+# up in this VPC, so neither the group's ID nor anyone's IP address is in Git: the addresses come from the guard
+# (detected_ip) and ../access.tfvars (gitignored). The controller still opens the node's security group to the
+# load balancer (manageBackendSecurityGroupRules in the overlay). Delete the Gateway before destroying this
+# stack, or the group is still in use (see "Teardown order" in ../README.md).
 locals {
-  site_allowed_cidrs = var.site_allowed_cidrs != null ? var.site_allowed_cidrs : var.api_allowed_cidrs
+  site_allowed_cidrs = var.site_allowed_cidrs != null ? var.site_allowed_cidrs : local.api_allowed_cidrs
 }
 
 resource "aws_security_group" "alb" {
   name        = "${var.cluster_name}-alb"
   description = "Who may reach the app load balancer"
-  vpc_id      = module.vpc.vpc_id
+  vpc_id      = data.aws_vpc.session.id
 
   ingress {
     description = "HTTP, which only redirects to HTTPS"
@@ -161,11 +190,24 @@ resource "aws_security_group" "alb" {
     from_port   = 0
     to_port     = 65535
     protocol    = "tcp"
-    cidr_blocks = [module.vpc.vpc_cidr_block]
+    cidr_blocks = [data.aws_vpc.session.cidr_block]
   }
 
   # The controller matches security group names against the Name tag.
   tags = {
     Name = "${var.cluster_name}-alb"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.site_allowed_cidrs) > 0
+      error_message = "No allowed address for the site: run this through scripts/aws-guard.ps1 (it passes your IP), or set site_allowed_cidrs or api_allowed_cidrs in ../access.tfvars."
+    }
+    # For the cluster API, checked here because a module call takes no precondition: with an empty list EKS
+    # opens the public endpoint to 0.0.0.0/0, even when site_allowed_cidrs is set.
+    precondition {
+      condition     = length(local.api_allowed_cidrs) > 0
+      error_message = "No allowed address for the cluster API: run this through scripts/aws-guard.ps1 (it passes your IP), or put your IP as x.x.x.x/32 in api_allowed_cidrs in ../access.tfvars."
+    }
   }
 }

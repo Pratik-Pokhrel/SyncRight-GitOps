@@ -1,0 +1,6 @@
+# Copy to access.tfvars (gitignored). Who may reach the bastion, the cluster API and the site.
+# scripts/aws-guard.ps1 detects your public IP and passes it by itself, so this file is only the fallback
+# for when detection fails, or for extra addresses. The guard gives it to 0-network and 1-cluster.
+
+# api_allowed_cidrs = ["203.0.113.10/32"] # bastion SSH and cluster API; single IPs as /32 only
+# site_allowed_cidrs = ["203.0.113.10/32"] # who may open the app; unset = same as the API list

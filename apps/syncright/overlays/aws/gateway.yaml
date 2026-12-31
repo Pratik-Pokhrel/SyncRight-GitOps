@@ -26,8 +26,9 @@ metadata:
 spec:
   scheme: internet-facing # set explicitly: internal would make it reachable only inside the VPC
   # Who may reach the ALB: the security group terraform/aws/session/1-cluster makes, found by name. Its inbound
-  # addresses come from that stack's gitignored terraform.tfvars (site_allowed_cidrs, else api_allowed_cidrs), so
-  # no public IP is in Git. Without this the controller would open ports 80 and 443 to the whole internet.
+  # addresses come from the guard script's detected IP and the gitignored terraform/aws/session/access.tfvars
+  # (site_allowed_cidrs, else the API's list), so no public IP is in Git. Without this the controller would
+  # open ports 80 and 443 to the whole internet.
   securityGroups:
     - syncright-alb
   # With its own security group named above, the controller still has to let the ALB reach the pods.

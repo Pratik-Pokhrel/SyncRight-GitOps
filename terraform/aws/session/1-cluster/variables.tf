@@ -25,7 +25,7 @@ variable "account_id" {
 }
 
 variable "cluster_name" {
-  description = "Name of the EKS cluster and its VPC. 2-platform must use the same name. overlays/aws/gateway.yaml names the ALB security group \"<cluster_name>-alb\" (syncright-alb), so it must match too."
+  description = "Name of the EKS cluster. 0-network names the VPC, the bastion and the key pairs with it, and 2-platform finds the cluster by it, so both must use the same name. overlays/aws/gateway.yaml names the ALB security group \"<cluster_name>-alb\" (syncright-alb), so it must match too."
   type        = string
   default     = "syncright"
 
@@ -47,18 +47,30 @@ variable "node_instance_type" {
   default     = "m7i-flex.large"
 }
 
-variable "api_allowed_cidrs" {
-  description = "Who may reach the cluster API from the internet. Your own public IP as x.x.x.x/32, never 0.0.0.0/0. The laptop ArgoCD connects from the same IP."
-  type        = list(string)
+variable "detected_ip" {
+  description = "The caller's public IPv4 address, passed by scripts/aws-guard.ps1 with -var. Never put it in a file. Added to api_allowed_cidrs as a /32."
+  type        = string
+  default     = null
 
   validation {
-    condition     = length(var.api_allowed_cidrs) > 0 && alltrue([for c in var.api_allowed_cidrs : can(cidrhost(c, 0)) && !strcontains(c, ":") && endswith(c, "/32")])
+    condition     = var.detected_ip == null || (var.detected_ip != "" && can(cidrhost("${coalesce(var.detected_ip, "0.0.0.0")}/32", 0)) && !strcontains(coalesce(var.detected_ip, "0.0.0.0"), ":"))
+    error_message = "detected_ip must be a single IPv4 address such as 203.0.113.10."
+  }
+}
+
+variable "api_allowed_cidrs" {
+  description = "Extra addresses that may reach the cluster API from the internet, as x.x.x.x/32, never 0.0.0.0/0. Set in ../access.tfvars (gitignored), shared with 0-network. Needed only when the guard cannot detect your IP. The laptop ArgoCD connects from the same IP."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.api_allowed_cidrs : can(cidrhost(c, 0)) && !strcontains(c, ":") && endswith(c, "/32")])
     error_message = "Every entry must be a single IP written as x.x.x.x/32."
   }
 }
 
 variable "site_allowed_cidrs" {
-  description = "Who may open the app (the load balancer's ports 80 and 443). Unset means the same list as api_allowed_cidrs. Set [\"0.0.0.0/0\"] to open the site to everyone, for example for a demo."
+  description = "Who may open the app (the load balancer's ports 80 and 443). Set in ../access.tfvars. Unset means the same list as the API (the detected IP plus api_allowed_cidrs). Set [\"0.0.0.0/0\"] to open the site to everyone, for example for a demo."
   type        = list(string)
   default     = null
 

@@ -1,9 +1,10 @@
 # Owner: Pratik Pokhrel
 # Date Created: 2026/12/25
-# Description: AWS session stack, part 1 of 2. The network, the EKS cluster with its one node and add-ons, and the
-#              IAM roles the in-cluster controllers use (EKS Pod Identity). Created at the start of a work session and
-#              destroyed at the end, because it bills by the hour. Part 2 (../2-platform) installs the controllers.
-#              State stays local and is gitignored.
+# Last Date Modified: 2026/12/31
+# Description: AWS session stack, part 2 of 3. The EKS cluster with its one node (in 0-network's private subnet)
+#              and add-ons, and the IAM roles the in-cluster controllers use (EKS Pod Identity). Created at the start
+#              of a work session, after ../0-network, and destroyed at the end, because it bills by the hour.
+#              Part 3 (../2-platform) installs the controllers. State stays local and is gitignored.
 terraform {
   required_version = ">= 1.8"
 
